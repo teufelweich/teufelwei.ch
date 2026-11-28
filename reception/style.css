@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light;
+  background: #f5f0e7;
+  color: #28201b;
+  font-family: Georgia, serif;
+}
+
+body { margin: 0; }
+.intro { height: 340vh; }
+.scene, .projects { height: 100vh; height: 100svh; }
+.scene { position: sticky; top: 0; overflow: hidden; }
+.projects { position: relative; overflow: hidden; }
+canvas { display: block; width: 100%; height: 100%; }
+h1, h2, .transition, .cue, .skip { position: absolute; margin: 0; }
+h1, h2, .transition {
+  inset: 6% auto auto 6%;
+  font-size: clamp(2.25rem, 7vw, 6rem);
+  font-weight: normal;
+  line-height: 1;
+  letter-spacing: -.065em;
+}
+.transition { opacity: 0; pointer-events: none; }
+.skip {
+  top: 6%;
+  right: 6%;
+  color: inherit;
+  font: .85rem system-ui, sans-serif;
+  text-underline-offset: .25em;
+}
+.cue {
+  inset: auto 0 6%;
+  text-align: center;
+  font: .8rem system-ui, sans-serif;
+  letter-spacing: .05em;
+  pointer-events: none;
+}
+.cue span { display: block; margin-top: .6em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .intro { display: none; }
+}
