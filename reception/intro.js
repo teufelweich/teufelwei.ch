@@ -4,6 +4,8 @@ const frame = document.querySelector('.frame');
 const [opening, ending] = document.querySelector('.words').children;
 const back = document.querySelector('.back');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+const play = document.querySelector('.play');
+let enableMotion = false;
 const clamp = n => Math.min(1, Math.max(0, n));
 function fade(start, end, progress) {
   const t = clamp((progress - start) / (end - start));
@@ -19,7 +21,7 @@ let shown = 0;
 let direction = 1;
 
 function nextFrames() {
-  if (reduced.matches || projects.inert === false) return;
+  if ((reduced.matches && !enableMotion) || !projects.inert) return;
   // Fetch nearest frames first, including after a long jump or a reversal.
   for (let distance = 0; distance < frames.length && waiting.size < 4; distance++) {
     for (const index of [target + direction * distance, target - direction * distance]) {
@@ -50,18 +52,20 @@ function paintFrame() {
 function update() {
   active = 0;
   const distance = document.querySelector('main').offsetHeight - document.querySelector('.viewport').offsetHeight;
-  const p = reduced.matches ? 1 : clamp(scrollY / Math.max(1, distance));
-  const next = Math.round(p * 95);
+  const staticIntro = reduced.matches && !enableMotion;
+  play.hidden = !staticIntro;
+  const p = clamp(scrollY / Math.max(1, distance));
+  const next = staticIntro ? 0 : Math.round(p * 95);
   if (target !== next) direction = Math.sign(next - target);
   target = next;
-  opening.style.opacity = 1 - fade(.12, .40, p);
-  ending.style.opacity = fade(.38, .56, p);
-  intro.style.opacity = 1 - fade(.73, 1, p);
+  opening.style.opacity = staticIntro ? 1 : 1 - fade(.12, .40, p);
+  ending.style.opacity = staticIntro ? 0 : fade(.38, .56, p);
+  intro.style.opacity = staticIntro ? 1 : 1 - fade(.73, 1, p);
   const complete = p >= .999;
   intro.hidden = complete;
   intro.inert = complete;
   projects.inert = !complete;
-  back.hidden = !complete || reduced.matches;
+  back.hidden = !complete;
   paintFrame();
   if (intro.classList.contains('loaded')) nextFrames();
 }
@@ -69,9 +73,15 @@ function schedule() { if (!active) active = requestAnimationFrame(update); }
 function ready() { intro.classList.add('loaded'); update(); }
 if (frame.complete && frame.naturalWidth) requestAnimationFrame(() => requestAnimationFrame(ready));
 else frame.addEventListener('load', ready, {once:true});
+play.onclick = () => {
+  enableMotion = true;
+  scrollTo(0, 0);
+  update();
+  document.querySelector('.skip').focus({preventScroll:true});
+};
 document.querySelector('.skip').onclick = () => { scrollTo(0, document.body.scrollHeight); update(); back.focus({preventScroll:true}); };
 back.onclick = () => { scrollTo(0, 0); update(); document.querySelector('.skip').focus({preventScroll:true}); };
 addEventListener('scroll', schedule, {passive:true});
 addEventListener('resize', schedule);
-reduced.addEventListener('change', schedule);
+reduced.addEventListener('change', () => { enableMotion = false; schedule(); });
 update();

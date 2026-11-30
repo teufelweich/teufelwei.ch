@@ -67,8 +67,8 @@
       for (const other of blobs) {
         if (b === other) continue;
         const dx = b.x - other.x, dy = b.y - other.y;
-        const d = Math.max(1, Math.hypot(dx,dy));
-        const pressure = Math.max(0, b.radius*b.scale + other.radius*other.scale + 45 - d) * .039;
+        const d = Math.max(1, Math.hypot(dx,dy/.85));
+        const pressure = Math.max(0, b.radius*b.scale + other.radius*other.scale + 10 - d) * .039;
         fx += pressure * dx / d; fy += pressure * dy / d;
       }
       if (!still) {
@@ -103,8 +103,8 @@
     const bands = Math.ceil(entries.length/cols);
     for (const [i, project] of entries.entries()) {
       const col = i % cols, row = Math.floor(i/cols);
-      const x = (col + .5 + .12*Math.sin(i*1.7)) * 1080/cols;
-      const y = (row + .53 + .17*Math.sin(i*2.1)) * 640/bands;
+      const x = 540 + (col - (cols-1)/2 + .18*(row%2 - .5) + .07*Math.sin(i*1.7)) * 810/cols;
+      const y = 320 + (row - (bands-1)/2 + .09*Math.sin(i*2.1)) * 414/bands;
       const group = element('g'), path = element('path'), label = element('text');
       const radius = Math.min(1080/cols,640/bands) * .15 * Math.sqrt(Math.max(1,Number(project.importance)));
       const blob = {...project, group, path, homeX:x,homeY:y,x,y,vx:0,vy:0,scale:1,radius,seed:i*1.4};
