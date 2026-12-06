@@ -2,130 +2,149 @@ const intro = document.querySelector('.intro');
 const projects = document.querySelector('#projects');
 const frame = document.querySelector('.frame');
 const [opening, ending] = document.querySelector('.words').children;
-const back = document.querySelector('.back');
-const skip = document.querySelector('.skip');
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = n => Math.min(1, Math.max(0, n));
 function fade(start, end, progress) {
   const t = clamp((progress - start) / (end - start));
   return t * t * (3 - 2 * t);
 }
 
-const frameCount = 96;
-const frameURL = index => 'frames/frame-' + String(index + 1).padStart(4, '0') + '.webp';
-const frames = Array(frameCount);
-frames[0] = true;
-let loading = 0;
-let shown = 0;
+let drawGlasses = () => {};
 let position = 0;
 let requestedStop = 0;
 let currentStop = 0;
 let sweep = null;
-let pauseUntil = 0;
+let lastWheelTime = -Infinity;
+let lastScrollTime = -Infinity;
+let usedNativeGesture = false;
+let touchStart = null;
 let animation = 0;
 let ready = false;
 const stops = [0, .52, 1];
+const scrollStops = [0, .44, 1];
+const gesturePause = 180;
+const scrollDistance = () => Math.max(1, document.querySelector('main').offsetHeight - document.querySelector('.viewport').offsetHeight);
 
-function loadFrames() {
-  if (!ready) return;
-  for (let index = 1; index < frameCount && loading < 6; index++) {
-    if (frames[index] !== undefined) continue;
-    const image = new Image();
-    frames[index] = false;
-    loading++;
-    image.src = frameURL(index);
-    image.decode().then(() => { frames[index] = image; }).catch(() => {}).finally(() => {
-      loading--;
-      paint(position);
-      loadFrames();
-    });
-  }
-}
-
+let lastPainted = -1;
 function paint(p) {
-  const target = Math.round(p * (frameCount - 1));
-  let index = target;
-  while (!frames[index]) index--;
-  if (index !== shown) {
-    frame.src = frameURL(index);
-    shown = index;
-  }
+  if (p === lastPainted) return;
+  lastPainted = p;
   opening.style.opacity = 1 - fade(.12, .43, p);
   ending.style.opacity = fade(.39, .52, p);
-  intro.style.opacity = 1 - fade(.74, 1, p);
+  intro.style.opacity = 1 - fade(.87, 1, p);
   const complete = p === 1;
   intro.hidden = complete;
   intro.toggleAttribute('inert', complete);
   projects.toggleAttribute('inert', !complete);
-  back.hidden = !complete;
+  drawGlasses(p);
 }
 
 function tick(now) {
   animation = 0;
   if (!ready) return;
-  if (!sweep && currentStop !== requestedStop && now >= pauseUntil) {
+  if (!sweep && currentStop !== requestedStop) {
     const nextStop = currentStop + Math.sign(requestedStop - currentStop);
-    sweep = {start: now, from: position, to: nextStop};
+    sweep = {lastTick: now, elapsed: 0, from: position, to: nextStop};
   }
   if (sweep) {
     const destination = stops[sweep.to];
-    const elapsed = clamp((now - sweep.start) / (sweep.to === 2 ? 1500 : 1250));
-    const eased = elapsed ** 3 * (10 + elapsed * (-15 + 6 * elapsed));
+    // After a slow frame, continue the sweep from the last visible pose.
+    sweep.elapsed += Math.min(now - sweep.lastTick, 140);
+    sweep.lastTick = now;
+    const elapsed = clamp(sweep.elapsed / (sweep.to === 2 ? 1500 : 1250));
+    const eased = sweep.to === 2 ? elapsed ** 3 * (10 + elapsed * (-15 + 6 * elapsed)) : fade(0, 1, elapsed);
     position = sweep.from + (destination - sweep.from) * eased;
     if (elapsed === 1) {
       currentStop = sweep.to;
       position = destination;
-      pauseUntil = currentStop === 1 ? now + 380 : now;
       sweep = null;
+      const checkpoint = scrollStops[currentStop] * scrollDistance();
+      if (Math.abs(scrollY - checkpoint) > 2) scrollTo(0, checkpoint);
     }
   }
   paint(position);
   if (sweep || currentStop !== requestedStop) animation = requestAnimationFrame(tick);
 }
 
-function update() {
-  const distance = document.querySelector('main').offsetHeight - document.querySelector('.viewport').offsetHeight;
-  const scroll = clamp(scrollY / Math.max(1, distance));
-  requestedStop = scroll < .06 ? 0 : scroll < .59 ? 1 : 2;
-  if (reduced.matches) {
-    cancelAnimationFrame(animation);
-    animation = 0;
-    sweep = null;
-    pauseUntil = 0;
-    currentStop = requestedStop;
-    // Keep the intro directly tied to intentional scrolling with no momentum.
-    position = scroll >= .999 ? 1 : scroll;
-    paint(position);
-  } else if (!animation) {
-    animation = requestAnimationFrame(tick);
-  }
+function stepSection(direction) {
+  if (sweep || currentStop !== requestedStop) return;
+  const next = Math.min(stops.length - 1, Math.max(0, currentStop + direction));
+  if (currentStop === next) return;
+  requestedStop = next;
+  if (ready && !animation) animation = requestAnimationFrame(tick);
 }
 
-function jump(stop, top, focus) {
-  cancelAnimationFrame(animation);
-  animation = 0;
-  sweep = null;
-  pauseUntil = 0;
-  currentStop = requestedStop = stop;
-  position = stops[stop];
-  scrollTo(0, top);
-  paint(position);
-  focus.focus({preventScroll:true});
+function update(event) {
+  const scroll = clamp(scrollY / scrollDistance());
+  const destination = scroll < .06 ? 0 : scroll < .59 ? 1 : 2;
+  if (event?.type === 'scroll') {
+    const now = performance.now();
+    if (now - lastScrollTime > gesturePause) usedNativeGesture = false;
+    lastScrollTime = now;
+    if (usedNativeGesture || sweep || destination === currentStop) return;
+    usedNativeGesture = true;
+  }
+  if (destination !== currentStop) stepSection(Math.sign(destination - currentStop));
 }
+
+addEventListener('wheel', event => {
+  if (event.ctrlKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+  const direction = Math.sign(event.deltaY);
+  if (currentStop === 2 && direction > 0 && !sweep) return;
+  if (currentStop === 2 && !sweep && event.target instanceof Element) {
+    const map = event.target.closest('.map');
+    if (map && map.scrollTop > 0 && getComputedStyle(map).overflowY === 'auto') return;
+  }
+  event.preventDefault();
+  const now = performance.now();
+  const first = now - lastWheelTime > gesturePause;
+  lastWheelTime = now;
+  if (first) stepSection(direction);
+}, { passive: false });
+
+addEventListener('touchstart', event => {
+  touchStart = null;
+  if (event.touches.length !== 1 || (currentStop === 2 && !sweep)) return;
+  const {clientX, clientY} = event.touches[0];
+  touchStart = {x: clientX, y: clientY, used: false};
+}, { passive: true });
+
+addEventListener('touchmove', event => {
+  if (!touchStart || event.touches.length !== 1) return;
+  const {clientX, clientY} = event.touches[0];
+  const distance = touchStart.y - clientY;
+  if (Math.abs(distance) <= Math.abs(touchStart.x - clientX)) return;
+  if (event.cancelable) event.preventDefault();
+  if (touchStart.used || Math.abs(distance) < 18) return;
+  touchStart.used = true;
+  stepSection(Math.sign(distance));
+}, { passive: false });
+
+addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey ||
+    (event.target instanceof Element && event.target.closest('button, input, textarea, select, [contenteditable]'))) return;
+  const direction = ['ArrowDown', 'PageDown'].includes(event.key) || (event.key === ' ' && !event.shiftKey) ? 1 :
+    ['ArrowUp', 'PageUp'].includes(event.key) || (event.key === ' ' && event.shiftKey) ? -1 : 0;
+  if (!direction || (currentStop === 2 && direction > 0 && !sweep)) return;
+  event.preventDefault();
+  if (!event.repeat) stepSection(direction);
+});
 
 function start() {
   ready = true;
   intro.classList.add('loaded');
-  loadFrames();
   update();
+  if (requestedStop !== currentStop && !animation) animation = requestAnimationFrame(tick);
 }
-if (frame.complete) requestAnimationFrame(start);
-else {
-  frame.addEventListener('load', start, {once:true});
-  frame.addEventListener('error', start, {once:true});
-}
-skip.onclick = () => jump(2, document.body.scrollHeight, back);
-back.onclick = () => jump(0, 0, skip);
+if (frame.complete) intro.classList.add('loaded');
+else frame.addEventListener('load', () => intro.classList.add('loaded'), {once:true});
 addEventListener('scroll', update, {passive:true});
 addEventListener('resize', update);
-reduced.addEventListener('change', update);
+
+import("./glasses.js").then(({ createGlasses }) => createGlasses(frame, draw => {
+  drawGlasses = draw;
+  paint(position);
+  start();
+}, stops[1])).catch(error => {
+  console.warn("Glasses animation unavailable:", error);
+  start();
+});

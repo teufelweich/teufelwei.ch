@@ -8,14 +8,14 @@
   <script>history.scrollRestoration = "manual";</script>
   <link rel="preload" as="image" href="frames/frame-0001.webp">
   <link rel="stylesheet" href="style.css">
+  <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
   <script src="intro.js" defer></script>
-  <script src="projects.js" defer></script>
 </head>
 <body>
 <main>
   <div class="viewport">
     <section id="projects" aria-label="Projektlandschaft" inert>
-      <div class="map"><svg viewBox="0 0 1080 640" aria-label="Projekte" role="group"></svg></div>
+      <div class="map"><div class="map-field" aria-label="Projekte" role="group"></div></div>
       <div class="crosshair" aria-hidden="true"></div>
       <ul class="legend" aria-label="Projektstatus"></ul>
       <article class="card" hidden><button class="close" aria-label="Details schließen">×</button><small></small><h2></h2><p></p></article>
@@ -24,9 +24,7 @@
     <section class="intro" aria-label="Einleitung">
       <img class="frame" src="frames/frame-0001.webp" width="960" height="600" alt="Eine schwebende Brille dreht sich beim Scrollen.">
       <div class="words"><h1>Ich sehe was, was du nicht siehst...</h1><p>und das ist...</p></div>
-      <button class="skip">Zu den Projekten ↓</button>
     </section>
-    <button class="back" hidden>↑ Zum Anfang</button>
   </div>
 </main>
 </body>
