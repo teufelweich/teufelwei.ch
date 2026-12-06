@@ -45,38 +45,51 @@
     return result.filter(r => r.length === keys.length)
       .map(cells => Object.fromEntries(keys.map((key, i) => [key.trim(), cells[i].trim()])));
   }
-  function outline(blob, time) {
-    const vertices = Array.from({length:10}, (_, i) => {
-      const a = i * Math.PI / 5;
-      const wave = 1 + .095 * Math.sin(3*a + blob.seed) + .035 * Math.cos(2*a - time * .65 + blob.seed);
-      return [Math.cos(a) * blob.radius * wave, Math.sin(a) * blob.radius * .85 * wave];
+  function driftLayers(blob, time) {
+    blob.layers.forEach((layer, index) => {
+      const phase = blob.seed + index * Math.PI / 2;
+      const x = blob.radius * (.115 * Math.cos(phase + time * .24) + .035 * Math.sin(time * .62 + phase));
+      const y = blob.radius * (.115 * Math.sin(phase - time * .19) + .04 * Math.cos(time * .49 + phase));
+      layer.setAttribute('cx', x);
+      layer.setAttribute('cy', y);
     });
-    const midpoint = (a,b) => [(a[0]+b[0])/2,(a[1]+b[1])/2];
-    let path = 'M' + midpoint(vertices[9],vertices[0]);
-    vertices.forEach((v,i) => { path += 'Q' + v + ' ' + midpoint(v,vertices[(i+1)%10]); });
-    return path + 'Z';
   }
+
   function draw(time) {
     animation = 0;
     const step = Math.min((time - lastTime) / 16.67, 2);
     lastTime = time;
     const still = reduced.matches;
-    for (const b of blobs) {
-      b.scale += ((b === selected ? 1.12 : 1) - b.scale) * (still ? 1 : .12 * step);
-      let fx = (b.homeX - b.x) * .025, fy = (b.homeY - b.y) * .025;
-      for (const other of blobs) {
-        if (b === other) continue;
-        const dx = b.x - other.x, dy = b.y - other.y;
-        const d = Math.max(1, Math.hypot(dx,dy/.85));
-        const pressure = Math.max(0, b.radius*b.scale + other.radius*other.scale + 10 - d) * .039;
-        fx += pressure * dx / d; fy += pressure * dy / d;
+    for (const blob of blobs) {
+      blob.scale += ((blob === selected ? 1.16 : 1) - blob.scale) * (still ? 1 : .13 * step);
+      blob.fx = (blob.homeX - blob.x) * .045;
+      blob.fy = (blob.homeY - blob.y) * .045;
+    }
+    if (!still) {
+      for (let i = 0; i < blobs.length; i++) {
+        const a = blobs[i];
+        for (let j = i + 1; j < blobs.length; j++) {
+          const b = blobs[j];
+          const dx = a.x - b.x, dy = a.y - b.y;
+          const distance = Math.max(1, Math.hypot(dx, dy));
+          const activePair = a === selected || b === selected;
+          const clearance = a.radius * a.scale + b.radius * b.scale + (activePair ? 65 : 28);
+          const pressure = Math.max(0, clearance - distance) * .078;
+          const fx = pressure * dx / distance, fy = pressure * dy / distance;
+          a.fx += fx; a.fy += fy;
+          b.fx -= fx; b.fy -= fy;
+        }
       }
-      if (!still) {
-        b.vx = (b.vx + fx*step) * .82 ** step; b.x += b.vx*step;
-        b.vy = (b.vy + fy*step) * .82 ** step; b.y += b.vy*step;
+      for (const blob of blobs) {
+        blob.vx = (blob.vx + blob.fx * step) * .74 ** step;
+        blob.vy = (blob.vy + blob.fy * step) * .74 ** step;
+        blob.x += blob.vx * step;
+        blob.y += blob.vy * step;
       }
-      b.group.setAttribute('transform', 'translate('+b.x+' '+b.y+') scale('+b.scale+')');
-      b.path.setAttribute('d', outline(b, still ? 0 : time/1000));
+    }
+    for (const blob of blobs) {
+      blob.group.setAttribute('transform', 'translate(' + blob.x + ' ' + blob.y + ') scale(' + blob.scale + ')');
+      driftLayers(blob, still ? 0 : time / 1000);
     }
     if (!still && !document.hidden && !projects.inert) animation = requestAnimationFrame(draw);
   }
@@ -85,7 +98,7 @@
   function centerSelection() {
     if (!mobile.matches || pinned || projects.inert) return;
     const rect = map.getBoundingClientRect();
-    const match = document.elementsFromPoint(rect.width/2,rect.top + rect.height/2)
+    const match = document.elementsFromPoint(rect.left + rect.width/2,rect.top + rect.height/2)
       .map(el => el.closest('.blob')).find(Boolean);
     show(blobs.find(b => b.group === match) || null);
   }
@@ -105,14 +118,26 @@
       const col = i % cols, row = Math.floor(i/cols);
       const x = 540 + (col - (cols-1)/2 + .18*(row%2 - .5) + .07*Math.sin(i*1.7)) * 810/cols;
       const y = 320 + (row - (bands-1)/2 + .09*Math.sin(i*2.1)) * 414/bands;
-      const group = element('g'), path = element('path'), label = element('text');
-      const radius = Math.min(1080/cols,640/bands) * .15 * Math.sqrt(Math.max(1,Number(project.importance)));
-      const blob = {...project, group, path, homeX:x,homeY:y,x,y,vx:0,vy:0,scale:1,radius,seed:i*1.4};
+      const group = element('g'), hitArea = element('circle'), label = element('text');
+      const radius = Math.min(1080/cols,640/bands) * .18 * Math.sqrt(Math.max(1,Number(project.importance)));
+      const color = states[project.state][1];
+      const layers = [.95, .98, .93, .96].map(scale => {
+        const circle = element('circle');
+        circle.setAttribute('r', radius * scale);
+        circle.setAttribute('fill', color);
+        circle.setAttribute('fill-opacity', .43);
+        circle.setAttribute('pointer-events', 'none');
+        return circle;
+      });
+      const blob = {...project, group, layers, homeX:x,homeY:y,x,y,vx:0,vy:0,scale:1,radius,seed:i*1.4};
       group.classList.add('blob');
       group.setAttribute('tabindex','0'); group.setAttribute('role','button');
       group.setAttribute('aria-label', project.title + ', ' + states[project.state][0]);
-      path.setAttribute('fill',states[project.state][1]); label.textContent = project.title;
-      group.append(path,label); svg.append(group); blobs.push(blob);
+      hitArea.classList.add('hit-area');
+      hitArea.setAttribute('r', radius * 1.04);
+      hitArea.setAttribute('fill', 'transparent');
+      label.textContent = project.title;
+      group.append(...layers, hitArea, label); svg.append(group); blobs.push(blob);
       group.onpointerenter = e => { if (e.pointerType !== 'touch' && !pinned) {show(blob); wake();} };
       group.onpointerleave = () => { if (!pinned && document.activeElement !== group) show(null); };
       group.onfocus = () => { if (!pinned) show(blob); wake(); };

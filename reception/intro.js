@@ -3,85 +3,129 @@ const projects = document.querySelector('#projects');
 const frame = document.querySelector('.frame');
 const [opening, ending] = document.querySelector('.words').children;
 const back = document.querySelector('.back');
+const skip = document.querySelector('.skip');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const play = document.querySelector('.play');
-let enableMotion = false;
 const clamp = n => Math.min(1, Math.max(0, n));
 function fade(start, end, progress) {
   const t = clamp((progress - start) / (end - start));
   return t * t * (3 - 2 * t);
 }
 
-const frames = Array(96);
-frames[0] = frame;
-const waiting = new Set();
-let target = 0;
-let active = 0;
+const frameCount = 96;
+const frameURL = index => 'frames/frame-' + String(index + 1).padStart(4, '0') + '.webp';
+const frames = Array(frameCount);
+frames[0] = true;
+let loading = 0;
 let shown = 0;
-let direction = 1;
+let position = 0;
+let requestedStop = 0;
+let currentStop = 0;
+let sweep = null;
+let pauseUntil = 0;
+let animation = 0;
+let ready = false;
+const stops = [0, .52, 1];
 
-function nextFrames() {
-  if ((reduced.matches && !enableMotion) || !projects.inert) return;
-  // Fetch nearest frames first, including after a long jump or a reversal.
-  for (let distance = 0; distance < frames.length && waiting.size < 4; distance++) {
-    for (const index of [target + direction * distance, target - direction * distance]) {
-      if (index < 0 || index >= frames.length || frames[index] || waiting.has(index) || waiting.size >= 4) continue;
-      waiting.add(index);
-      const image = new Image();
-      image.onload = () => {
-        frames[index] = image;
-        waiting.delete(index);
-        paintFrame();
-        nextFrames();
-      };
-      image.onerror = () => { frames[index] = null; waiting.delete(index); };
-      image.src = 'frames/frame-' + String(index + 1).padStart(4, '0') + '.webp';
-    }
+function loadFrames() {
+  if (!ready) return;
+  for (let index = 1; index < frameCount && loading < 6; index++) {
+    if (frames[index] !== undefined) continue;
+    const image = new Image();
+    frames[index] = false;
+    loading++;
+    image.src = frameURL(index);
+    image.decode().then(() => { frames[index] = image; }).catch(() => {}).finally(() => {
+      loading--;
+      paint(position);
+      loadFrames();
+    });
   }
 }
-function paintFrame() {
-  if (target === shown) return;
-  // Frame zero has a stable URL even after the visible image changes.
-  const index = frames[target] ? target : frames.reduce((best, image, i) =>
-    image && Math.abs(i - target) < Math.abs(best - target) ? i : best, shown);
+
+function paint(p) {
+  const target = Math.round(p * (frameCount - 1));
+  let index = target;
+  while (!frames[index]) index--;
   if (index !== shown) {
-    frame.src = index ? frames[index].src : 'frames/frame-0001.webp';
+    frame.src = frameURL(index);
     shown = index;
   }
-}
-function update() {
-  active = 0;
-  const distance = document.querySelector('main').offsetHeight - document.querySelector('.viewport').offsetHeight;
-  const staticIntro = reduced.matches && !enableMotion;
-  play.hidden = !staticIntro;
-  const p = clamp(scrollY / Math.max(1, distance));
-  const next = staticIntro ? 0 : Math.round(p * 95);
-  if (target !== next) direction = Math.sign(next - target);
-  target = next;
-  opening.style.opacity = staticIntro ? 1 : 1 - fade(.12, .40, p);
-  ending.style.opacity = staticIntro ? 0 : fade(.38, .56, p);
-  intro.style.opacity = staticIntro ? 1 : 1 - fade(.73, 1, p);
-  const complete = p >= .999;
+  opening.style.opacity = 1 - fade(.12, .43, p);
+  ending.style.opacity = fade(.39, .52, p);
+  intro.style.opacity = 1 - fade(.74, 1, p);
+  const complete = p === 1;
   intro.hidden = complete;
-  intro.inert = complete;
-  projects.inert = !complete;
+  intro.toggleAttribute('inert', complete);
+  projects.toggleAttribute('inert', !complete);
   back.hidden = !complete;
-  paintFrame();
-  if (intro.classList.contains('loaded')) nextFrames();
 }
-function schedule() { if (!active) active = requestAnimationFrame(update); }
-function ready() { intro.classList.add('loaded'); update(); }
-if (frame.complete && frame.naturalWidth) requestAnimationFrame(() => requestAnimationFrame(ready));
-else frame.addEventListener('load', ready, {once:true});
-play.onclick = () => {
-  enableMotion = true;
-  scrollTo(0, 0);
+
+function tick(now) {
+  animation = 0;
+  if (!ready) return;
+  if (!sweep && currentStop !== requestedStop && now >= pauseUntil) {
+    const nextStop = currentStop + Math.sign(requestedStop - currentStop);
+    sweep = {start: now, from: position, to: nextStop};
+  }
+  if (sweep) {
+    const destination = stops[sweep.to];
+    const elapsed = clamp((now - sweep.start) / (sweep.to === 2 ? 1500 : 1250));
+    const eased = elapsed ** 3 * (10 + elapsed * (-15 + 6 * elapsed));
+    position = sweep.from + (destination - sweep.from) * eased;
+    if (elapsed === 1) {
+      currentStop = sweep.to;
+      position = destination;
+      pauseUntil = currentStop === 1 ? now + 380 : now;
+      sweep = null;
+    }
+  }
+  paint(position);
+  if (sweep || currentStop !== requestedStop) animation = requestAnimationFrame(tick);
+}
+
+function update() {
+  const distance = document.querySelector('main').offsetHeight - document.querySelector('.viewport').offsetHeight;
+  const scroll = clamp(scrollY / Math.max(1, distance));
+  requestedStop = scroll < .06 ? 0 : scroll < .59 ? 1 : 2;
+  if (reduced.matches) {
+    cancelAnimationFrame(animation);
+    animation = 0;
+    sweep = null;
+    pauseUntil = 0;
+    currentStop = requestedStop;
+    // Keep the intro directly tied to intentional scrolling with no momentum.
+    position = scroll >= .999 ? 1 : scroll;
+    paint(position);
+  } else if (!animation) {
+    animation = requestAnimationFrame(tick);
+  }
+}
+
+function jump(stop, top, focus) {
+  cancelAnimationFrame(animation);
+  animation = 0;
+  sweep = null;
+  pauseUntil = 0;
+  currentStop = requestedStop = stop;
+  position = stops[stop];
+  scrollTo(0, top);
+  paint(position);
+  focus.focus({preventScroll:true});
+}
+
+function start() {
+  ready = true;
+  intro.classList.add('loaded');
+  loadFrames();
   update();
-  document.querySelector('.skip').focus({preventScroll:true});
-};
-document.querySelector('.skip').onclick = () => { scrollTo(0, document.body.scrollHeight); update(); back.focus({preventScroll:true}); };
-back.onclick = () => { scrollTo(0, 0); update(); document.querySelector('.skip').focus({preventScroll:true}); };
-addEventListener('scroll', schedule, {passive:true});
-addEventListener('resize', schedule);
-reduced.addEventListener('change', () => { enableMotion = false; schedule(); });
-update();
+}
+if (frame.complete) requestAnimationFrame(start);
+else {
+  frame.addEventListener('load', start, {once:true});
+  frame.addEventListener('error', start, {once:true});
+}
+skip.onclick = () => jump(2, document.body.scrollHeight, back);
+back.onclick = () => jump(0, 0, skip);
+addEventListener('scroll', update, {passive:true});
+addEventListener('resize', update);
+reduced.addEventListener('change', update);
