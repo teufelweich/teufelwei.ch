@@ -1,5 +1,6 @@
 ﻿import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from './vendor/meshoptimizer-0.22.0/meshopt_decoder.module.js';
 import { createProjects } from './projects.js';
 
 const clamp = THREE.MathUtils.clamp;
@@ -40,7 +41,18 @@ export async function createGlasses(poster, onReady, middleStop) {
   viewport.append(canvas);
 
   try {
-    const { scene: glasses } = await new GLTFLoader().loadAsync(new URL('./glasses-optical.glb', import.meta.url).href);
+    const lensFill = poster.querySelector('.lens-progress');
+    function showDownloadProgress(progress) {
+      const fraction = clamp(progress, 0, 1);
+      lensFill.setAttribute('y', String(291 - 140 * fraction));
+      poster.setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
+    }
+    const model = new URL('./glasses-optical.meshopt.glb', import.meta.url);
+    const { scene: glasses } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(model.href, event => {
+      // The pinned asset size is available even when the response omits Content-Length.
+      showDownloadProgress(event.loaded / (event.total || 3091052));
+    });
+    showDownloadProgress(1);
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(39, 1.6, .025, 50);
     camera.position.set(0, .35, 7.7);
@@ -240,7 +252,8 @@ export async function createGlasses(poster, onReady, middleStop) {
         };
       }
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
-      overlay.add(mesh);
+      mesh.visible = false;
+      if (i === 1) overlay.add(mesh);
       return { word, bitmap, texture, mesh, material };
     });
     let textLayout = null;
@@ -319,11 +332,11 @@ export async function createGlasses(poster, onReady, middleStop) {
       const reflectScale = Math.min(1, 960 / rect.width);
       reflectedLettering.width = Math.max(1, Math.round(rect.width * reflectScale));
       reflectedLettering.height = Math.max(1, Math.round(rect.height * reflectScale));
-      const top = bounds.top - rect.top;
       for (const item of lettering) {
         const { word, bitmap, mesh, texture } = item;
         const ink = bitmap.getContext('2d');
         const style = getComputedStyle(word);
+        item.top = word.getBoundingClientRect().top - rect.top;
         item.font = style.fontStyle + ' ' + style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily;
         item.spacing = style.letterSpacing;
         item.lineHeight = parseFloat(style.lineHeight);
@@ -331,12 +344,13 @@ export async function createGlasses(poster, onReady, middleStop) {
         ink.font = item.font;
         ink.letterSpacing = item.spacing;
         item.lines = [''];
-        for (const token of word.textContent.trim().split(/\s+/)) {
+        for (const token of word.textContent.trim().split(/[ \t\r\n]+/)) {
           const last = item.lines.length - 1;
           const line = item.lines[last] ? item.lines[last] + ' ' + token : token;
           if (item.lines[last] && ink.measureText(line).width > bounds.width) item.lines.push(token);
           else item.lines[last] = line;
         }
+        if (word === words[0]) continue;
         const band = Math.ceil(item.lineHeight * item.lines.length + 8);
         const scale = Math.min(2, Math.max(1.5, renderer.getPixelRatio()), renderer.capabilities.maxTextureSize / rect.width);
         bitmap.width = Math.ceil(rect.width * scale);
@@ -349,10 +363,10 @@ export async function createGlasses(poster, onReady, middleStop) {
         ink.textBaseline = 'top';
         item.lines.forEach((line, i) => ink.fillText(line, rect.width / 2, i * item.lineHeight));
         mesh.scale.y = band / rect.height;
-        mesh.position.y = 1 - (2 * top + band) / rect.height;
+        mesh.position.y = 1 - (2 * item.top + band) / rect.height;
         texture.needsUpdate = true;
       }
-      textLayout = { width: rect.width, height: rect.height, top };
+      textLayout = { width: rect.width, height: rect.height };
       lastReflection = '';
       lastMaskProgress = -1;
     }
@@ -360,8 +374,6 @@ export async function createGlasses(poster, onReady, middleStop) {
     function drawLettering(p) {
       const opening = 1 - ease(.12, .43, p);
       const ending = ease(.39, .52, p) * (1 - ease(.87, 1, p));
-      lettering[0].mesh.visible = opening > 0;
-      lettering[0].material.opacity = opening;
       lettering[1].mesh.visible = ending > 0 && p < maskEnd;
       lettering[1].material.opacity = ending;
       lettering[1].material.depthTest = p >= maskStart;
@@ -388,10 +400,10 @@ export async function createGlasses(poster, onReady, middleStop) {
       const clearing = textChanged && key === '0,0';
       if (!layoutChanged && !clearing && !cardChanged && time - lastProbe < 165) return;
       if (textChanged) {
-        const { width, height, top } = textLayout;
+        const { width, height } = textLayout;
         reflectedInk.setTransform(reflectedLettering.width / width, 0, 0, reflectedLettering.height / height, 0, 0);
         reflectedInk.clearRect(0, 0, width, height);
-        lettering.forEach(({font, spacing, strokeWidth, lines, lineHeight}, i) => {
+        lettering.forEach(({font, spacing, strokeWidth, lines, lineHeight, top}, i) => {
           if (alpha[i] < 1 / 48) return;
           reflectedInk.font = font;
           reflectedInk.letterSpacing = spacing;
@@ -427,7 +439,7 @@ export async function createGlasses(poster, onReady, middleStop) {
       const bob = amplitude * (1.2 * openingFloat * Math.cos(time * 1.03) + .72 * middleFloat * Math.cos(time * .92));
       if (p < 1) {
         if (!textLayout) layoutLettering();
-        if (!rimSweep.length) measureRimSweep();
+        if (p > .39 && !rimSweep.length) measureRimSweep();
         placeRig(p, swing, bob);
       }
       shadow.position.x = .085 * swing;
@@ -506,6 +518,14 @@ export async function createGlasses(poster, onReady, middleStop) {
       resize();
       viewport.classList.add('three-page');
       poster.classList.add('poster-hidden');
+    });
+    Promise.allSettled(words.map(word => {
+      const style = getComputedStyle(word);
+      return document.fonts.load(style.fontStyle + ' 400 ' + style.fontSize + ' Metal', word.textContent);
+    })).then(() => {
+      textLayout = null;
+      rimSweep = [];
+      requestDraw();
     });
     onReady(value => {
       if (progress === value && value !== 0) return;

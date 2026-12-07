@@ -135,8 +135,7 @@ function start() {
   update();
   if (requestedStop !== currentStop && !animation) animation = requestAnimationFrame(tick);
 }
-if (frame.complete) intro.classList.add('loaded');
-else frame.addEventListener('load', () => intro.classList.add('loaded'), {once:true});
+intro.classList.add('loaded');
 addEventListener('scroll', update, {passive:true});
 addEventListener('resize', update);
 

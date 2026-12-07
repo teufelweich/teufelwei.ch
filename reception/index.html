@@ -6,10 +6,22 @@
   <meta name="theme-color" content="#f5efe6">
   <title>Reception · teufelwei.ch</title>
   <script>history.scrollRestoration = "manual";</script>
-  <link rel="preload" as="image" href="frames/frame-0001.webp">
+  <link rel="preload" href="./vendor/metal-5.3.1/metal-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script type="importmap">{"imports":{"three":"./vendor/three-0.180.0/build/three.module.min.js","three/addons/":"./vendor/three-0.180.0/addons/"}}</script>
+  <link rel="modulepreload" href="glasses.js">
+  <link rel="preload" href="glasses-optical.meshopt.glb" as="fetch" crossorigin>
   <script src="intro.js" defer></script>
+  <style>
+    .intro { position:absolute; inset:0 }
+.intro > .glasses-loader {
+  position:absolute;
+  inset:50% auto auto 50%;
+  width:clamp(72px, 13vw, 128px);
+  height:auto;
+  transform:translate(-50%, -50%);
+}
+  </style>
 </head>
 <body>
 <main>
@@ -22,8 +34,47 @@
       <p class="error" hidden>Die Projekte konnten nicht geladen werden. Bitte lade die Seite erneut.</p>
     </section>
     <section class="intro" aria-label="Einleitung">
-      <img class="frame" src="frames/frame-0001.webp" width="960" height="600" alt="Eine schwebende Brille dreht sich beim Scrollen.">
-      <div class="words"><h1>Ich sehe was, was du nicht siehst...</h1><p>und das ist...</p></div>
+      <svg class="frame glasses-loader" viewBox="91 136 458 171" role="progressbar" aria-labelledby="glasses-loading-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <title id="glasses-loading-label">Brille wird geladen</title>
+        <defs>
+          <linearGradient id="glass" x2="1" y2="1" gradientUnits="objectBoundingBox">
+            <stop stop-color="#fff" stop-opacity=".8"/>
+            <stop offset="1" stop-color="#c5b7a4" stop-opacity=".24"/>
+          </linearGradient>
+          <path id="lens" transform="translate(4 0)" d="M126 178 C136 160 166 149 198 151 C235 152 269 164 280 187 C289 205 284 232 269 255 C254 278 231 291 201 291 C166 291 143 277 130 252 C117 228 115 197 126 178Z"/>
+          <mask id="frame-cutouts" maskUnits="userSpaceOnUse" x="0" y="0" width="640" height="400">
+            <rect width="640" height="400" fill="white"/>
+            <use href="#lens"/>
+            <use href="#lens" transform="translate(640 0) scale(-1 1)"/>
+          </mask>
+          <clipPath id="lenses">
+            <use href="#lens"/>
+            <use href="#lens" transform="translate(640 0) scale(-1 1)"/>
+          </clipPath>
+        </defs>
+        <g>
+          <g>
+            <g fill="#211915" mask="url(#frame-cutouts)">
+              <g stroke="#211915" stroke-width="16" stroke-linejoin="round" fill="none">
+                <use href="#lens"/>
+                <use href="#lens" transform="translate(640 0) scale(-1 1)"/>
+              </g>
+              <path d="M277 174 C291 179 303 175 320 175 C337 175 349 179 363 174 L363 193 C352 193 343 189 334 187 C325 185 315 185 306 187 C297 189 288 193 277 193Z"/>
+              <path id="outer-corner" d="M97 170 C112 170 128 160 147 155 L146 169 C130 176 122 187 120 207 C118 222 122 236 126 245 C117 231 111 210 110 194 C109 187 104 184 97 184Z"/>
+              <use href="#outer-corner" transform="translate(640 0) scale(-1 1)"/>
+            </g>
+            <g fill="url(#glass)">
+              <use href="#lens"/>
+              <use href="#lens" transform="translate(640 0) scale(-1 1)"/>
+            </g>
+            <g clip-path="url(#lenses)">
+              <rect class="lens-progress" x="90" y="291" width="460" height="140" fill="#929292"/>
+              <path d="M142 179 Q167 158 203 159 M437 159 Q473 158 498 179" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" opacity=".8"/>
+            </g>
+          </g>
+        </g>
+      </svg>
+      <div class="words"><h1>Ich sehe was, was du nicht siehst&#8239;...</h1><p>und das ist&#8239;...</p></div>
     </section>
   </div>
 </main>
