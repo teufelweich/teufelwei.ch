@@ -48,7 +48,7 @@ function tick(now) {
   if (sweep) {
     const destination = stops[sweep.to];
     // After a slow frame, continue the sweep from the last visible pose.
-    sweep.elapsed += Math.min(now - sweep.lastTick, 140);
+    sweep.elapsed += Math.min(now - sweep.lastTick, 50);
     sweep.lastTick = now;
     const elapsed = clamp(sweep.elapsed / (sweep.to === 2 ? 1500 : 1250));
     const eased = sweep.to === 2 ? elapsed ** 3 * (10 + elapsed * (-15 + 6 * elapsed)) : fade(0, 1, elapsed);

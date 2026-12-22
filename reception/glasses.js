@@ -38,21 +38,39 @@ export async function createGlasses(poster, onReady, middleStop) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   const viewport = poster.closest('.viewport');
   const intro = poster.closest('.intro');
+  canvas.style.visibility = 'hidden';
   viewport.append(canvas);
+  let fillFrame = 0;
+  let ready = false;
 
   try {
     const lensFill = poster.querySelector('.lens-progress');
-    function showDownloadProgress(progress) {
+    const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    function paintProgress(progress) {
       const fraction = clamp(progress, 0, 1);
       lensFill.setAttribute('y', String(291 - 140 * fraction));
       poster.setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
     }
+    // Use measured bytes for the download and reserve the last part for
+    // decoding, layout, shader compilation, and the GPU's first completed frame.
+    let goal = 0;
+    let displayed = 0;
+    let previous = performance.now();
+    function advanceFill(now) {
+      const dt = Math.max(0, now - previous);
+      previous = now;
+      displayed += (goal - displayed) * (1 - Math.exp(-dt / 145));
+      paintProgress(displayed);
+      fillFrame = requestAnimationFrame(advanceFill);
+    }
+    fillFrame = requestAnimationFrame(advanceFill);
     const model = new URL('./glasses-optical.meshopt.glb', import.meta.url);
     const { scene: glasses } = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(model.href, event => {
       // The pinned asset size is available even when the response omits Content-Length.
-      showDownloadProgress(event.loaded / (event.total || 3091052));
+      goal = .74 * Math.min(1, event.loaded / (event.total || 3091052));
     });
-    showDownloadProgress(1);
+    goal = .81;
+    await nextFrame();
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(39, 1.6, .025, 50);
     camera.position.set(0, .35, 7.7);
@@ -60,7 +78,11 @@ export async function createGlasses(poster, onReady, middleStop) {
     const rig = new THREE.Group();
     glasses.position.set(0, .025, -1.68);
     glasses.scale.setScalar(1.78);
-    rig.add(glasses);
+    const pivot = new THREE.Group();
+    new THREE.Box3().setFromObject(glasses).getCenter(pivot.position);
+    glasses.position.sub(pivot.position);
+    pivot.add(glasses);
+    rig.add(pivot);
     const shadow = floorShadow();
     scene.add(rig, shadow, new THREE.HemisphereLight(0xfff5e6, 0x918583, 2));
     for (const [position, intensity] of [[[3, 5, 6], 3], [[-5, 2, -3], 2]]) {
@@ -73,15 +95,127 @@ export async function createGlasses(poster, onReady, middleStop) {
     let progress = 0;
     let pendingFrame = 0;
     function requestDraw() {
-      if (pendingFrame) return;
+      if (!ready || pendingFrame) return;
       pendingFrame = requestAnimationFrame(() => {
         pendingFrame = 0;
         draw(progress);
         if ((progress === 0 || progress === middleStop) && !document.hidden) requestDraw();
       });
     }
+    const pointer = new THREE.Vector2();
+    const ray = new THREE.Raycaster();
+    const turn = Math.PI * 2;
+    let drag = null;
+    let coast = null;
+
+    // A front-facing ray can miss the reverse side of a transparent lens.
+    // Include both projected apertures and the bridge from either viewing side.
+    const hitBounds = new THREE.Box2();
+    const screenPoint = new THREE.Vector3();
+    function hitsGlasses(event) {
+      const rect = canvas.getBoundingClientRect();
+      pointer.set(2 * (event.clientX - rect.left) / rect.width - 1,
+        1 - 2 * (event.clientY - rect.top) / rect.height);
+      hitBounds.makeEmpty();
+      for (const {lens, positions, indices} of outlines) {
+        for (const index of indices) {
+          screenPoint.fromBufferAttribute(positions, index).applyMatrix4(lens.matrixWorld).project(camera);
+          hitBounds.expandByPoint(screenPoint);
+        }
+      }
+      const padding = event.pointerType === 'touch' ? 22 : 12;
+      hitBounds.expandByVector(new THREE.Vector2(2 * padding / rect.width, 2 * padding / rect.height));
+      if (hitBounds.containsPoint(pointer)) return true;
+      ray.setFromCamera(pointer, camera);
+      return ray.intersectObject(glasses, true).length > 0;
+    }
+
+    function startDrag(event) {
+      if (!ready || !event.isPrimary || event.button !== 0 || (progress !== 0 && progress !== middleStop)) return;
+      if (!hitsGlasses(event)) return;
+      const rect = canvas.getBoundingClientRect();
+      event.preventDefault();
+      viewport.setPointerCapture(event.pointerId);
+      viewport.classList.add('spinning');
+      viewport.style.cursor = 'grabbing';
+      coast = null;
+      drag = {
+        id: event.pointerId, startX: event.clientX, startY: event.clientY,
+        tilt: pivot.rotation.x, angle: pivot.rotation.y, previousX: event.clientX, time: event.timeStamp,
+        velocity: 0, radiansPerPixel: turn / clamp(rect.width * .38, 210, 510),
+      };
+    }
+
+    function moveDrag(event) {
+      if (!drag && progress !== 0 && progress !== middleStop) return;
+      if (!drag && event.pointerType === 'mouse' && viewport.contains(event.target)) {
+        viewport.style.cursor = (progress === 0 || progress === middleStop) && hitsGlasses(event) ? 'grab' : '';
+        return;
+      }
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.startX;
+      const dy = event.clientY - drag.startY;
+      if (event.pointerType === 'touch' && Math.abs(dy) > Math.max(10, Math.abs(dx))) {
+        finishDrag(event, true);
+        return;
+      }
+      const elapsed = Math.max(8, event.timeStamp - drag.time);
+      const speed = (event.clientX - drag.previousX) * drag.radiansPerPixel / elapsed;
+      drag.velocity = .4 * drag.velocity + .6 * speed;
+      drag.previousX = event.clientX;
+      drag.time = event.timeStamp;
+      pivot.rotation.y = drag.angle + dx * drag.radiansPerPixel;
+      pivot.rotation.x = clamp(drag.tilt + dy * drag.radiansPerPixel * .48, -.6, .6);
+      requestDraw();
+    }
+
+    function finishDrag(event, cancelled = false) {
+      if (drag?.id !== event.pointerId) return;
+      viewport.style.cursor = '';
+      viewport.classList.remove('spinning');
+      const gesture = drag;
+      drag = null;
+      if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
+      const start = pivot.rotation.y;
+      const dx = event.clientX - gesture.startX;
+      const tap = !cancelled && Math.hypot(dx, event.clientY - gesture.startY) < 8;
+      const velocity = event.timeStamp - gesture.time > 100 ? 0 : gesture.velocity;
+      const direction = tap ? 1 : Math.sign(Math.abs(velocity) > .003 ? velocity : dx);
+      let target = Math.round(start / turn) * turn;
+      if (tap || (!cancelled && (Math.abs(dx) > 24 || Math.abs(velocity) > .003))) {
+        target = direction > 0 ? Math.ceil(start / turn) * turn : Math.floor(start / turn) * turn;
+        if (Math.abs(target - start) < .35) target += direction * turn;
+      }
+      const speed = tap ? .008 : clamp(Math.abs(velocity), .005, .014);
+      const duration = clamp(2 * Math.abs(target - start) / speed, 380, 1900);
+      coast = {start, target, tilt: pivot.rotation.x, time: performance.now(), duration, tap};
+      requestDraw();
+    }
+
+    function animateSpin(now, p) {
+      if (coast) {
+        const t = clamp((now - coast.time) / coast.duration, 0, 1);
+        const eased = coast.tap ? t * t * (3 - 2 * t) : t * (2 - t);
+        pivot.rotation.x = coast.tilt * (1 - ease(0, .65, t));
+        pivot.rotation.y = THREE.MathUtils.lerp(coast.start, coast.target, eased);
+        if (t === 1) {
+          pivot.rotation.y = 0;
+          coast = null;
+        }
+      }
+      if (p !== 0 && p !== middleStop && (drag || coast)) {
+        viewport.classList.remove('spinning');
+        if (drag && viewport.hasPointerCapture(drag.id)) viewport.releasePointerCapture(drag.id);
+        drag = null;
+        const angle = pivot.rotation.y;
+        if (!coast?.returning) coast = {
+          start: angle, tilt: pivot.rotation.x, target: Math.round(angle / turn) * turn,
+          time: now, duration: 300, returning: true,
+        };
+      }
+    }
+
     const resolution = new THREE.Vector2();
-    let closeTransmissionScale = 1;
     const paper = new THREE.Color('#f5efe6');
     scene.background = paper;
     const studio = new THREE.Scene();
@@ -142,7 +276,11 @@ export async function createGlasses(poster, onReady, middleStop) {
     pageSurface.onBeforeRender = activeRenderer => {
       const transmissionPass = activeRenderer.getRenderTarget() !== null;
       backdrop.uniforms.passVisible.value = transmissionPass || progress >= .80;
-      backdrop.uniforms.amount.value = transmissionPass ? .34 + .66 * ease(.40, .88, progress) : ease(.80, .91, progress);
+      // While floating, only the reflected environment should show projects.
+      // Fade the fixed page in through the lenses during the approach.
+      backdrop.uniforms.amount.value = transmissionPass
+        ? ease(middleStop, .88, progress)
+        : ease(.80, .91, progress);
       backdrop.uniformsNeedUpdate = true;
     };
     scene.add(pageSurface);
@@ -257,7 +395,7 @@ export async function createGlasses(poster, onReady, middleStop) {
       return { word, bitmap, texture, mesh, material };
     });
     let textLayout = null;
-    let rimSweep = [];
+    let rimSweep;
     let firstRimContact = maskEnd;
     let lastReflection = '';
     let lastMaskProgress = -1;
@@ -272,6 +410,27 @@ export async function createGlasses(poster, onReady, middleStop) {
       rig.position.set(.82 * settle + .185 * swing,
         -.08 + .52 * rise - .12 * settle + .135 * bob, -.6 + 8.38 * approach);
     }
+
+    // Keep only support vertices around the rim. Interior lens vertices
+    // contribute nothing to the projected boundary in the front-facing approach.
+    const outlines = lenses.map(lens => {
+      const positions = lens.geometry.attributes.position;
+      const indices = new Set();
+      for (let i = 0; i < 128; i++) {
+        const angle = i * Math.PI / 64;
+        const x = Math.cos(angle), y = Math.sin(angle);
+        let best = -Infinity, index = 0;
+        for (let j = 0; j < positions.count; j++) {
+          const distance = x * positions.getX(j) + y * positions.getY(j);
+          if (distance > best) {
+            best = distance;
+            index = j;
+          }
+        }
+        indices.add(index);
+      }
+      return {lens, positions, indices};
+    });
 
     function measureRimSweep() {
       const rect = viewport.getBoundingClientRect();
@@ -289,12 +448,11 @@ export async function createGlasses(poster, onReady, middleStop) {
       rimSweep = Array.from({ length: maskSteps + 1 }, (_, step) => {
         const sample = THREE.MathUtils.lerp(maskStart, maskEnd, step / maskSteps);
         placeRig(sample);
-        for (const lens of lenses) {
+        for (const {lens, positions, indices} of outlines) {
           lens.updateWorldMatrix(true, false);
           modelView.multiplyMatrices(camera.matrixWorldInverse, lens.matrixWorld);
-          const positions = lens.geometry.attributes.position;
           const points = [];
-          for (let i = 0; i < positions.count; i++) {
+          for (const i of indices) {
             point.fromBufferAttribute(positions, i).applyMatrix4(modelView);
             if (point.z >= -camera.near) continue;
             point.applyMatrix4(camera.projectionMatrix);
@@ -371,6 +529,11 @@ export async function createGlasses(poster, onReady, middleStop) {
       lastMaskProgress = -1;
     }
 
+    function prepareLettering() {
+      layoutLettering();
+      measureRimSweep();
+    }
+
     function drawLettering(p) {
       const opening = 1 - ease(.12, .43, p);
       const ending = ease(.39, .52, p) * (1 - ease(.87, 1, p));
@@ -397,8 +560,9 @@ export async function createGlasses(poster, onReady, middleStop) {
       const layoutChanged = lastReflection === '';
       const cardChanged = cardVisible !== openingCardVisible;
       if (!(textChanged || cardChanged || studioDirty)) return;
-      const clearing = textChanged && key === '0,0';
-      if (!layoutChanged && !clearing && !cardChanged && time - lastProbe < 165) return;
+      // Only force a refresh when the approaching rim must erase the reflection.
+      const clearing = progress >= firstRimContact && textChanged && key === '0,0';
+      if (!layoutChanged && !clearing && time - lastProbe < 165) return;
       if (textChanged) {
         const { width, height } = textLayout;
         reflectedInk.setTransform(reflectedLettering.width / width, 0, 0, reflectedLettering.height / height, 0, 0);
@@ -434,20 +598,16 @@ export async function createGlasses(poster, onReady, middleStop) {
       const openingFloat = 1 - ease(0, .23, p);
       const middleFloat = ease(.42, middleStop, p) * (1 - ease(middleStop, .65, p));
       const time = performance.now() / 1000;
+      animateSpin(time * 1000, p);
       const amplitude = reduced.matches ? .65 : 1;
       const swing = amplitude * (1.2 * openingFloat * Math.sin(time * 1.03) + .72 * middleFloat * Math.sin(time * .92));
       const bob = amplitude * (1.2 * openingFloat * Math.cos(time * 1.03) + .72 * middleFloat * Math.cos(time * .92));
       if (p < 1) {
-        if (!textLayout) layoutLettering();
-        if (p > .39 && !rimSweep.length) measureRimSweep();
+        if (!textLayout) prepareLettering();
         placeRig(p, swing, bob);
       }
       shadow.position.x = .085 * swing;
       shadow.material.opacity = (.76 - .06 * bob) * (1 - ease(.18, .73, p));
-
-      // The lenses occupy a small part of the view during the first sweep.
-      // Keep the main canvas sharp and raise the refraction buffer once they approach.
-      renderer.transmissionResolutionScale = p < .65 ? Math.min(.50, closeTransmissionScale) : closeTransmissionScale;
 
       // Match the live map before the camera clears the last visible rim.
       const opticalPower = 1 - ease(.54, .91, p);
@@ -489,23 +649,72 @@ export async function createGlasses(poster, onReady, middleStop) {
       camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(39 / 2)) * Math.max(1, 1.35 / camera.aspect)));
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
-      rimSweep = [];
       textLayout = null;
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2,
         Math.sqrt(4200000 / Math.max(1, width * height)));
       renderer.setPixelRatio(pixelRatio);
       renderer.setSize(Math.max(1, width), Math.max(1, height), false);
       renderer.getDrawingBufferSize(resolution);
-      closeTransmissionScale = Math.min(1, Math.sqrt(2400000 / Math.max(1, resolution.x * resolution.y)));
-      projectArtwork.resize(map.offsetWidth, map.offsetHeight, pixelRatio);
+      // Allocate once per viewport size, including when reversing the approach.
+      renderer.transmissionResolutionScale = Math.min(1, Math.sqrt(1600000 / Math.max(1, resolution.x * resolution.y)));
+      projectArtwork.resize();
       alignProjectView();
-      draw(progress);
+      if (ready) requestDraw();
     }
+
     resize();
+    goal = .86;
+    await nextFrame();
+    prepareLettering();
+    placeRig(0);
+    goal = .91;
+    await nextFrame();
+    renderer.compile(scene, camera);
+    // Warm both GPU depth states with the glasses, transmission and reflected
+    // second sentence together. The canvas stays hidden until the fence below.
+    for (const pose of [.46, middleStop]) {
+      progress = pose;
+      lastReflection = '';
+      draw(pose);
+    }
+    progress = 0;
+    lastReflection = '';
+    goal = .96;
+    await nextFrame();
+    draw(0);
+
+    // Poll without blocking the browser while it finishes the first render.
+    const gl = renderer.getContext();
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (fence) {
+      gl.flush();
+      while (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+        goal += (.99 - goal) * .014;
+        await nextFrame();
+      }
+      gl.deleteSync(fence);
+    }
+    if (gl.isContextLost()) throw Error('WebGL context lost during startup');
+    cancelAnimationFrame(fillFrame);
+    paintProgress(1);
+    ready = true;
+    draw(0);
     requestDraw();
-    new ResizeObserver(resize).observe(viewport);
+    let lastSize = [renderer.domElement.clientWidth, renderer.domElement.clientHeight];
+    new ResizeObserver(() => {
+      const size = [viewport.clientWidth, viewport.clientHeight];
+      if (size[0] === lastSize[0] && size[1] === lastSize[1]) return;
+      lastSize = size;
+      resize();
+    }).observe(viewport);
+    canvas.style.visibility = 'visible';
     viewport.classList.add('three-page');
     poster.classList.add('poster-hidden');
+    viewport.addEventListener('pointerdown', startDrag);
+    window.addEventListener('pointermove', moveDrag, true);
+    window.addEventListener('pointerup', event => finishDrag(event), true);
+    window.addEventListener('pointercancel', event => finishDrag(event, true), true);
+    viewport.addEventListener('lostpointercapture', event => finishDrag(event, true));
     reduced.addEventListener('change', requestDraw);
     map.parentElement.addEventListener('scroll', () => { alignProjectView(); requestDraw(); }, { passive: true });
     canvas.addEventListener('webglcontextlost', event => {
@@ -519,20 +728,21 @@ export async function createGlasses(poster, onReady, middleStop) {
       viewport.classList.add('three-page');
       poster.classList.add('poster-hidden');
     });
-    Promise.allSettled(words.map(word => {
+    if (!document.fonts.check("16px Metal")) Promise.allSettled(words.map(word => {
       const style = getComputedStyle(word);
       return document.fonts.load(style.fontStyle + ' 400 ' + style.fontSize + ' Metal', word.textContent);
     })).then(() => {
       textLayout = null;
-      rimSweep = [];
       requestDraw();
     });
     onReady(value => {
       if (progress === value && value !== 0) return;
+      viewport.style.cursor = '';
       progress = value;
       requestDraw();
     });
   } catch (error) {
+    cancelAnimationFrame(fillFrame);
     canvas.remove();
     renderer.dispose();
     throw error;

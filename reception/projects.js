@@ -4,37 +4,20 @@ export function createProjects(renderer, onDraw) {
   const projects = document.querySelector('#projects');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const field = projects.querySelector('.map-field');
-  const map = field.parentElement;
   const world = new THREE.Scene();
   const camera = new THREE.OrthographicCamera(0, 1080, 640, 0, .1, 100);
   camera.position.z = 10;
   const target = new THREE.WebGLRenderTarget(1080, 640, { depthBuffer: false });
-  const layerRadii = [.95, .98, .93, .96];
-  const blobPlane = new THREE.PlaneGeometry(2.4, 2.4);
+  const edges = 7;
+  const smoothness = 7;
+  const plane = new THREE.PlaneGeometry(2, 2);
   const card = document.querySelector('.card');
-  const mobile = matchMedia('(max-width:700px)');
   const states = {
-    idea: ['Idee', '#e5b951'], concept: ['Konzept', '#b19bca'],
-    wip: ['In Arbeit', '#eb9674'], realized: ['Realisiert', '#91b9a1']
+    idea: ['Idee', '#ffbc32', '#ef43cc'],
+    concept: ['Konzept', '#7242ed', '#38dafa'],
+    wip: ['In Arbeit', '#ff5040', '#ffc64a'],
+    realized: ['Realisiert', '#18ad88', '#c4f96c'],
   };
-  const blobs = [];
-  let selected = null, pinned = false, animation = 0, lastTime = 0;
-
-  function show(blob) {
-    if (blob === selected) return;
-    selected = blob;
-    card.hidden = !blob;
-    if (blob) {
-      card.querySelector('small').textContent = states[blob.state][0];
-      card.querySelector('h2').textContent = blob.title;
-      card.querySelector('p').textContent = blob.description;
-    }
-  }
-  function close() { pinned = false; show(null); }
-  card.querySelector('button').onclick = close;
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-  map.addEventListener('click', e => { if (e.target === field) close(); });
-
   // CSV fields can contain escaped quotes, embedded commas and newlines.
   function rows(text) {
     const result = [];
@@ -54,185 +37,346 @@ export function createProjects(renderer, onDraw) {
     return result.filter(r => r.length === keys.length)
       .map(cells => Object.fromEntries(keys.map((key, i) => [key.trim(), cells[i].trim()])));
   }
-  function driftLayers(blob, time) {
-    blob.centers.forEach((center, index) => {
-      const phase = blob.seed + index * Math.PI / 2;
-      const x = .115 * Math.cos(phase + time * .24) + .035 * Math.sin(time * .62 + phase);
-      const y = .115 * Math.sin(phase - time * .19) + .04 * Math.cos(time * .49 + phase);
-      center.set(x, -y);
+
+  const blobs = [];
+  const labels = document.createElement('canvas');
+  const ink = labels.getContext('2d');
+  const labelMap = new THREE.CanvasTexture(labels);
+  labelMap.colorSpace = THREE.SRGBColorSpace;
+  labelMap.generateMipmaps = false;
+  labelMap.minFilter = THREE.LinearFilter;
+  const labelMaterial = new THREE.MeshBasicMaterial({
+    map: labelMap, transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
+  });
+
+  // Pack the largest projects first. Each reserved ellipse encloses every
+  // animated pose, so the layout never needs to respond to pointer movement.
+  function pack(width, height) {
+    const stretch = THREE.MathUtils.clamp(Math.sqrt(width / height), .94, 1.32);
+    const w = width / stretch;
+    const gap = Math.max(4, Math.min(7, w * .01));
+    const sizes = blobs.map(blob => .54 + .46 * Math.sqrt(blob.weight / blobs[0].weight));
+    const candidates = [];
+    const step = Math.min(w, height) / 85;
+    for (let x = 0; x <= w / 2; x += step) {
+      for (let y = 0; y <= height / 2; y += step) {
+        const distance = (x / w) ** 2 + (y / height) ** 2;
+        for (const signX of x ? [-1, 1] : [1]) {
+          for (const signY of y ? [-1, 1] : [1]) {
+            candidates.push({x: signX * x, y: signY * y, distance});
+          }
+        }
+      }
+    }
+    candidates.sort((a, b) => a.distance - b.distance);
+    function fit(scale) {
+      const placed = [];
+      for (const size of sizes) {
+        const r = scale * size;
+        const center = candidates.find(({x, y}) =>
+          Math.abs(x) + r + gap <= w / 2 && Math.abs(y) + r + gap <= height / 2 &&
+          placed.every(other => (x - other.x) ** 2 + (y - other.y) ** 2 >= (r + other.r + gap) ** 2));
+        if (!center) return null;
+        placed.push({...center, r});
+      }
+      return placed;
+    }
+    let low = 0, high = Math.min(w, height) / 2;
+    let best = [];
+    for (let i = 0; i < 12; i++) {
+      const scale = (low + high) / 2;
+      const result = fit(scale);
+      if (result) {
+        low = scale;
+        best = result;
+      } else high = scale;
+    }
+    // Pull each center inward only as far as the surrounding envelopes allow.
+    for (const blob of best) {
+      const distance = Math.hypot(blob.x, blob.y);
+      if (!distance) continue;
+      const dx = blob.x / distance, dy = blob.y / distance;
+      for (let step = 0; step < distance - 1; step++) {
+        const x = blob.x - dx, y = blob.y - dy;
+        if (best.some(other => other !== blob &&
+          (x - other.x) ** 2 + (y - other.y) ** 2 < (blob.r + other.r + gap) ** 2)) break;
+        blob.x = x;
+        blob.y = y;
+      }
+    }
+    return best.map(({x, y, r}) => ({
+      x: width / 2 + x * stretch, y: height / 2 + y, rx: r * stretch, ry: r,
+    }));
+  }
+
+  function wrap(title, maxWidth) {
+    const lines = [];
+    let line = '';
+    for (const word of title.trim().split(/\s+/)) {
+      const next = line ? line + ' ' + word : word;
+      if (ink.measureText(next).width <= maxWidth) {
+        line = next;
+        continue;
+      }
+      if (line) lines.push(line);
+      line = '';
+      for (const char of word) {
+        if (line && ink.measureText(line + char).width > maxWidth) {
+          lines.push(line);
+          line = '';
+        }
+        line += char;
+      }
+    }
+    if (line) lines.push(line);
+    return lines;
+  }
+
+  function drawTitle(title, {x, y, rx, ry}) {
+    let size = Math.round(Math.min(32, Math.max(14, ry * .215)));
+    const minWordSize = Math.max(11, Math.floor(size * .72));
+    let lines;
+    for (; size > 1; size--) {
+      ink.font = '550 ' + size + 'px Fraunces, Georgia, serif';
+      // Try a slightly smaller label before splitting a single word.
+      if (size > minWordSize && title.split(/\s+/).some(word => ink.measureText(word).width > rx * 1.29)) continue;
+      lines = wrap(title, rx * 1.29);
+      if (lines.length * size * 1.13 <= ry * .82) break;
+    }
+    lines.forEach((line, index) => {
+      const offset = (index - (lines.length - 1) / 2) * size * 1.13;
+      ink.fillText(line, Math.round(x), Math.round(y + offset));
     });
   }
 
+  const gradient = (color, accent) => `linear-gradient(120deg, ${color}, ${accent})`;
+  let selected = null;
+  let pinned = false;
+  function show(blob, pin = false) {
+    pinned = pin;
+    selected = blob;
+    card.hidden = !blob;
+    card.classList.toggle('pinned', pin);
+    if (!blob) return;
+    const [status, color, accent] = states[blob.state];
+    card.style.setProperty('--wash', gradient(color, accent));
+    card.querySelector('small').textContent = status;
+    card.querySelector('h2').textContent = blob.title;
+    card.querySelector('p').textContent = blob.description;
+  }
+  card.querySelector('button').onclick = () => show(null);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') show(null); });
+  field.onclick = event => { if (event.target === field) show(null); };
+  new MutationObserver(() => { if (projects.inert) show(null); })
+    .observe(projects, {attributes:true, attributeFilter:['inert']});
+
+  function addProject(project) {
+    const [, color, accent] = states[project.state];
+    const radii = new Float32Array(edges);
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        tint: { value: new THREE.Color(color) },
+        accent: { value: new THREE.Color(accent) },
+        flow: { value: new THREE.Vector2() },
+        radii: { value: radii },
+        rounding: { value: smoothness / 10 },
+      },
+      transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
+      vertexShader: `
+        varying vec2 localPosition;
+        void main() {
+          localPosition = position.xy;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 tint;
+        uniform vec3 accent;
+        uniform vec2 flow;
+        uniform float radii[${edges}];
+        uniform float rounding;
+        varying vec2 localPosition;
+        void main() {
+          // Periodic cubic interpolation keeps the tangent continuous at each control point.
+          float angle = atan(localPosition.y, localPosition.x + 0.000001);
+          float sector = fract(angle / 6.28318530718) * ${edges}.0;
+          int i = int(sector) % ${edges};
+          float t = fract(sector);
+          float a = radii[(i + ${edges - 1}) % ${edges}];
+          float b = radii[i];
+          float c = radii[(i + 1) % ${edges}];
+          float d = radii[(i + 2) % ${edges}];
+          float radius = mix(b, c, t * t * (3.0 - 2.0 * t));
+          radius += .5 * rounding * t * (1.0 - t) * ((1.0 - t) * (c - a) - t * (d - b));
+          // Anchor the grain to screen pixels so the moving washes never flicker.
+          vec2 pixel = floor(gl_FragCoord.xy);
+          float grain = fract(52.982 * fract(dot(pixel, vec2(.06711056, .00583715)))) - .5;
+          vec2 direction = normalize(flow);
+          vec2 normal = vec2(-direction.y, direction.x);
+          float across = dot(localPosition, direction);
+          float along = dot(localPosition, normal);
+          float spread = smoothstep(-.65, .68, along + .28 * across);
+          float blend = smoothstep(-.6, .6, across + .24 * sin(3.0 * along + flow.y));
+          // A curved ribbon of denser pigment follows the direction of the wash.
+          float fold = across + .38 * sin(3.2 * along + flow.x) - .17;
+          float ribbon = exp(-12.0 * fold * fold);
+          vec3 pigment = mix(tint, accent, blend);
+          pigment = mix(pigment, tint * .6, .48 * ribbon);
+          float light = exp(-4.3 * dot(localPosition, localPosition));
+          pigment = mix(pigment, vec3(1., .96, .91), .26 * light);
+          float distanceToEdge = length(localPosition) - clamp(radius, .62, .99);
+          float feather = mix(.085, .68, spread);
+          float coverage = 1.0 - smoothstep(-feather, .01, distanceToEdge);
+          float opacity = coverage * (.97 - .47 * spread + .12 * ribbon);
+          opacity += grain * (.19 + .27 * spread) * coverage;
+          gl_FragColor = vec4(pigment, clamp(opacity, 0.0, 1.0));
+          #include <colorspace_fragment>
+        }
+      `,
+    });
+
+    const mesh = new THREE.Mesh(plane, material);
+    world.add(mesh);
+    // Each title samples its own part of the shared high-resolution texture.
+    const label = new THREE.Mesh(plane.clone(), labelMaterial);
+    label.renderOrder = 1;
+    world.add(label);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'blob';
+    button.setAttribute('aria-label', project.title + ', ' + states[project.state][0]);
+    const randomPhase = () => Math.random() * Math.PI * 2;
+    const motion = Array.from({length: edges}, () => ({
+      phase: randomPhase(), rate: .58 + Math.random() * .84,
+      offset: randomPhase(), secondaryRate: .36 + Math.random() * .67,
+    }));
+    const blob = {
+      ...project, button, mesh, label, radii, motion,
+      seed: randomPhase(), rate: .73 + Math.random() * .54,
+    };
+    button.onpointerenter = event => {
+      if (!pinned && event.pointerType === 'mouse') show(blob);
+    };
+    button.onpointerleave = () => {
+      if (!pinned && selected === blob && !button.matches(':focus-visible')) show(null);
+    };
+    button.onfocus = () => { if (!pinned && button.matches(':focus-visible')) show(blob); };
+    button.onblur = () => { if (!pinned && selected === blob) show(null); };
+    button.onclick = () => {
+      if (selected === blob && pinned) show(null);
+      else show(blob, true);
+    };
+    field.append(button);
+    blobs.push(blob);
+  }
+
+  let animation = 0, lastTime = -Infinity;
+  function wake() {
+    if (!animation && !document.hidden) animation = requestAnimationFrame(draw);
+  }
   function draw(time) {
     animation = 0;
-    if (!reduced.matches && time - lastTime < (projects.inert ? 47 : 30)) {
-      wake();
-      return;
-    }
-    const step = Math.min((time - lastTime) / 16.67, 3);
-    lastTime = time;
-    const still = reduced.matches;
-    for (const blob of blobs) {
-      blob.scale += ((blob === selected ? 1.16 : 1) - blob.scale) * (still ? 1 : .13 * step);
-      blob.fx = (blob.homeX - blob.x) * .045;
-      blob.fy = (blob.homeY - blob.y) * .045;
-    }
-    if (!still) {
-      for (let i = 0; i < blobs.length; i++) {
-        const a = blobs[i];
-        for (let j = i + 1; j < blobs.length; j++) {
-          const b = blobs[j];
-          const dx = a.x - b.x, dy = a.y - b.y;
-          const distance = Math.max(1, Math.hypot(dx, dy));
-          const activePair = a === selected || b === selected;
-          const clearance = a.radius * a.scale + b.radius * b.scale + (activePair ? 65 : 28);
-          const pressure = Math.max(0, clearance - distance) * .078;
-          const fx = pressure * dx / distance, fy = pressure * dy / distance;
-          a.fx += fx; a.fy += fy;
-          b.fx -= fx; b.fy -= fy;
+    if (document.hidden || !blobs.length) return;
+    if (time - lastTime >= (projects.inert ? 95 : 30)) {
+      lastTime = time;
+      const clock = time * .9 * (reduced.matches ? .00048 : .00072);
+      for (const {radii, seed, mesh, label, motion, rate} of blobs) {
+        const wave = clock * rate;
+        const angle = seed + .85 * Math.sin(wave + seed) + .36 * Math.cos(.57 * wave - seed);
+        mesh.material.uniforms.flow.value.set(Math.cos(angle), Math.sin(angle));
+        const delayed = wave - .45;
+        const follow = seed + .85 * Math.sin(delayed + seed) + .36 * Math.cos(.57 * delayed - seed);
+        const travel = Math.min(5, mesh.scale.y * .04);
+        label.position.set(mesh.position.x + travel * Math.cos(follow),
+          mesh.position.y + travel * Math.sin(follow), 0);
+        for (let i = 0; i < edges; i++) {
+          const phase = i * Math.PI * 2 / edges;
+          const base = .91 + .085 * Math.sin(2 * phase + seed) + .07 * Math.cos(3 * phase - seed);
+          const point = motion[i];
+          radii[i] = base + .8 * (.105 * Math.sin(point.phase + wave * point.rate)
+            + .058 * Math.cos(point.offset + wave * point.secondaryRate + angle));
         }
       }
-      for (const blob of blobs) {
-        blob.vx = (blob.vx + blob.fx * step) * .74 ** step;
-        blob.vy = (blob.vy + blob.fy * step) * .74 ** step;
-        blob.x += blob.vx * step;
-        blob.y += blob.vy * step;
-      }
+      const previous = renderer.getRenderTarget();
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(0, 0);
+      renderer.clear();
+      renderer.render(world, camera);
+      renderer.setRenderTarget(previous);
+      onDraw();
     }
-    for (const blob of blobs) {
-      blob.mesh.position.set(blob.x, 640 - blob.y, 0);
-      blob.mesh.scale.setScalar(blob.scale);
-      blob.group.style.left = blob.x / 10.8 + '%';
-      blob.group.style.top = blob.y / 6.4 + '%';
-      blob.group.style.scale = blob.scale;
-      driftLayers(blob, still ? 0 : time / 1000);
-    }
-    const previous = renderer.getRenderTarget();
-    renderer.setRenderTarget(target);
-    renderer.setClearColor(0, 0);
-    renderer.clear();
-    renderer.render(world, camera);
-    renderer.setRenderTarget(previous);
-    onDraw();
-    if (!still && !document.hidden) animation = requestAnimationFrame(draw);
+    wake();
   }
-  function wake() { if (!animation) animation = requestAnimationFrame(draw); }
-
-  function centerSelection() {
-    if (!mobile.matches || pinned || projects.inert) return;
-    const rect = map.getBoundingClientRect();
-    const match = document.elementsFromPoint(rect.left + rect.width/2,rect.top + rect.height/2)
-      .map(el => el.closest('.blob')).find(Boolean);
-    show(blobs.find(b => b.group === match) || null);
-  }
-  map.addEventListener('scroll', centerSelection, {passive:true});
-  new MutationObserver(() => { if (projects.inert) close(); else centerSelection(); wake(); })
-    .observe(projects, {attributes:true, attributeFilter:['inert']});
-  reduced.addEventListener('change', wake);
   document.addEventListener('visibilitychange', wake);
 
+  function resize() {
+    const {width, height} = field.getBoundingClientRect();
+    if (!width || !height || !blobs.length) return;
+    const pixels = renderer.getDrawingBufferSize(new THREE.Vector2());
+    target.setSize(pixels.x, pixels.y);
+    // Reallocate GPU storage when the label atlas changes dimensions.
+    if (labels.width !== pixels.x || labels.height !== pixels.y) labelMap.dispose();
+    labels.width = pixels.x;
+    labels.height = pixels.y;
+    ink.setTransform(pixels.x / width, 0, 0, pixels.y / height, 0, 0);
+    ink.textAlign = 'center';
+    ink.textBaseline = 'middle';
+    ink.fillStyle = 'rgba(39, 27, 38, .94)';
+    ink.shadowColor = 'rgba(255, 249, 235, .76)';
+    ink.shadowBlur = 2.4 * pixels.x / width;
+    camera.right = width;
+    camera.top = height;
+    camera.updateProjectionMatrix();
+    const legend = projects.querySelector('.legend');
+    const available = Math.max(1, height - legend.offsetHeight - height * .03);
+    const inset = Math.min(width, available) * .026;
+    const layout = pack(width - 2 * inset, available - 2 * inset);
+    for (const box of layout) {
+      box.x += inset;
+      box.y += inset;
+    }
+    layout.forEach((box, i) => {
+      const {mesh, button, title, label} = blobs[i];
+      const halfWidth = box.rx * .7;
+      const halfHeight = box.ry * .48;
+      label.scale.set(halfWidth, halfHeight, 1);
+      const {position, uv} = label.geometry.attributes;
+      for (let corner = 0; corner < position.count; corner++) {
+        const u = (box.x + position.getX(corner) * halfWidth) / width;
+        const v = 1 - (box.y - position.getY(corner) * halfHeight) / height;
+        uv.setXY(corner, u, v);
+      }
+      uv.needsUpdate = true;
+      mesh.position.set(box.x, height - box.y, 0);
+      mesh.scale.set(box.rx, box.ry, 1);
+      Object.assign(button.style, {
+        left: box.x + 'px', top: box.y + 'px',
+        width: 2 * box.rx + 'px', height: 2 * box.ry + 'px',
+      });
+      drawTitle(title, box);
+    });
+    labelMap.needsUpdate = true;
+    lastTime = -Infinity;
+    wake();
+  }
+
   async function build() {
+    const fontReady = document.fonts.load('550 20px Fraunces').catch(() => []);
     const response = await fetch('projects.csv');
     if (!response.ok) throw Error('CSV');
     const entries = rows(await response.text());
-    const cols = Math.ceil(Math.sqrt(entries.length * 1.5));
-    const bands = Math.ceil(entries.length/cols);
-    for (const [i, project] of entries.entries()) {
-      const col = i % cols, row = Math.floor(i/cols);
-      const x = 540 + (col - (cols-1)/2 + .18*(row%2 - .5) + .07*Math.sin(i*1.7)) * 810/cols;
-      const y = 320 + (row - (bands-1)/2 + .09*Math.sin(i*2.1)) * 414/bands;
-      const group = document.createElement('button');
-      const mesh = new THREE.Group();
-      const radius = Math.min(1080/cols,640/bands) * .18 * Math.sqrt(Math.max(1,Number(project.importance)));
-      const color = states[project.state][1];
-      const centers = layerRadii.map(() => new THREE.Vector2());
-      const material = new THREE.ShaderMaterial({
-        uniforms: {
-          tint: { value: new THREE.Color(color) },
-          radii: { value: layerRadii },
-          centers: { value: centers },
-        },
-        transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
-        vertexShader: `
-          varying vec2 localPosition;
-          void main() {
-            localPosition = position.xy;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: `
-          uniform vec3 tint;
-          uniform float radii[4];
-          uniform vec2 centers[4];
-          varying vec2 localPosition;
-          void main() {
-            // Composite the four same-color, translucent layers in one draw.
-            float uncovered = 1.0;
-            for (int i = 0; i < 4; i++) {
-              float edge = length(localPosition - centers[i]) - radii[i];
-              float aa = max(fwidth(edge) * .5, .0001);
-              uncovered *= 1.0 - .43 * (1.0 - smoothstep(-aa, aa, edge));
-            }
-            gl_FragColor = vec4(tint, 1.0 - uncovered);
-            #include <colorspace_fragment>
-          }
-        `,
-      });
-      const fieldBlob = new THREE.Mesh(blobPlane, material);
-      fieldBlob.scale.setScalar(radius);
-      mesh.add(fieldBlob);
-      const bitmap = document.createElement('canvas');
-      bitmap.width = 1024;
-      bitmap.height = 128;
-      const ink = bitmap.getContext('2d');
-      ink.font = '60px Georgia, serif';
-      ink.fillStyle = '#29231e';
-      ink.textAlign = 'center';
-      ink.textBaseline = 'middle';
-      ink.fillText(project.title, 512, 64, 1000);
-      const labelMap = new THREE.CanvasTexture(bitmap);
-      labelMap.colorSpace = THREE.SRGBColorSpace;
-      const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelMap, depthTest: false, toneMapped: false }));
-      label.scale.set(256, 32, 1);
-      mesh.add(label);
-      const blob = {...project, group, mesh, centers, labelMap, homeX:x, homeY:y, x, y, vx:0, vy:0, scale:1, radius, seed:i*1.4};
-      group.type = 'button';
-      group.className = 'blob';
-      group.setAttribute('aria-label', project.title + ', ' + states[blob.state][0]);
-      group.style.width = 2.08 * radius / 10.8 + '%';
-      group.style.height = 2.08 * radius / 6.4 + '%';
-      field.append(group);
-      world.add(mesh);
-      blobs.push(blob);
-      group.onpointerenter = e => { if (e.pointerType !== 'touch' && !pinned) {show(blob); wake();} };
-      group.onpointerleave = () => { if (!pinned && document.activeElement !== group) show(null); };
-      group.onfocus = () => { if (!pinned) show(blob); wake(); };
-      group.onblur = () => { if (!pinned) show(null); };
-      function toggle() {
-        if (selected === blob && pinned) close();
-        else { show(blob); pinned = true; }
-        wake();
-      }
-      group.onclick = toggle;
+    await fontReady;
+    for (const project of entries) project.weight = Math.max(1, Number(project.importance) || 1);
+    entries.sort((a, b) => b.weight - a.weight).forEach(addProject);
+    for (const [label, color, accent] of Object.values(states)) {
+      const li = document.createElement('li');
+      const dot = document.createElement('i');
+      dot.style.background = gradient(color, accent);
+      li.append(dot, label);
+      projects.querySelector('.legend').append(li);
     }
-    for (const [label,color] of Object.values(states)) {
-      const li = document.createElement('li'), dot = document.createElement('i');
-      dot.style.background = color; li.append(dot,label); document.querySelector('.legend').append(li);
-    }
-    if (mobile.matches) map.scrollTo((map.scrollWidth-map.clientWidth)/2,(map.scrollHeight-map.clientHeight)/2);
-    wake();
+    resize();
   }
   build().catch(() => { document.querySelector('.error').hidden = false; });
-  return {
-    texture: target.texture,
-    restore() {
-      for (const { labelMap } of blobs) labelMap.needsUpdate = true;
-      wake();
-    },
-    resize(width, height, pixelRatio) {
-      const density = Math.min(2, renderer.capabilities.maxTextureSize / 1080, Math.max(4 / 3, width * pixelRatio / 1080, height * pixelRatio / 640));
-      target.setSize(Math.round(1080 * density), Math.round(640 * density));
-      wake();
-    },
-  };
+  return {texture: target.texture, resize, restore: resize};
 }
