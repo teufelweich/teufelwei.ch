@@ -1,0 +1,47 @@
+name: Publish website
+on:
+  push:
+    branches: [page]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/page'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Export projects from Google Sheets
+        # Remove --include-drafts to publish only veroeffentlicht entries.
+        run: python3 .github/export_projects.py --include-drafts
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./
+          destination: ./_site
+      - name: Verify published files
+        run: |
+          cmp reception/projects.csv _site/reception/projects.csv
+          test -s _site/reception/index.html
+          test ! -e _site/_reception-source
+      - uses: actions/upload-pages-artifact@v3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

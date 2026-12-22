@@ -55,7 +55,7 @@ button { cursor:pointer; color:inherit }
   background:#fffbf3f5; box-shadow:0 12px 48px #51322c1a;
 }
 .card h2 { font:550 1.85rem/1.05 Fraunces,Georgia,serif; margin:.42em 0 }
-.card p { font:400 .93rem/1.55 system-ui,sans-serif; margin:0; color:#51433f }
+.card p { white-space:pre-line; font:400 .93rem/1.55 system-ui,sans-serif; margin:0; color:#51433f }
 .close { float:right; border:none; background:#3924190c; border-radius:50%; width:36px; height:36px; font-size:1.2rem }
 .close:hover { background:#39241918 }
 @media(max-width:700px) {

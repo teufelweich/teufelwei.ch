@@ -150,6 +150,16 @@ export function createProjects(renderer, onDraw) {
   }
 
   const gradient = (color, accent) => `linear-gradient(120deg, ${color}, ${accent})`;
+  const monthYear = new Intl.DateTimeFormat('de-CH', {month:'long', year:'numeric'});
+  function formatDate(value) {
+    const parts = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(value);
+    if (!parts) return '';
+    const [, day, month, year] = parts.map(Number);
+    const date = new Date(year, month - 1, day);
+    if (date.getMonth() !== month - 1 || date.getDate() !== day) return '';
+    return monthYear.format(date);
+  }
+
   let selected = null;
   let pinned = false;
   function show(blob, pin = false) {
@@ -160,9 +170,11 @@ export function createProjects(renderer, onDraw) {
     if (!blob) return;
     const [status, color, accent] = states[blob.state];
     card.style.setProperty('--wash', gradient(color, accent));
-    card.querySelector('small').textContent = status;
+    const date = formatDate(blob.consolidation_date);
+    card.querySelector('small').textContent = date ? status + ' · ' + date : status;
+    card.scrollTop = 0;
     card.querySelector('h2').textContent = blob.title;
-    card.querySelector('p').textContent = blob.description;
+    card.querySelector('p').textContent = blob.concept_description || blob.description;
   }
   card.querySelector('button').onclick = () => show(null);
   document.addEventListener('keydown', event => { if (event.key === 'Escape') show(null); });
