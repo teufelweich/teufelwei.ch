@@ -11,7 +11,8 @@ export function createProjects(renderer, onDraw) {
   const edges = 7;
   const smoothness = 7;
   const plane = new THREE.PlaneGeometry(2, 2);
-  const card = document.querySelector('.card');
+  const template = document.querySelector('.card');
+  template.remove();
   const states = {
     idea: ['Idee', '#ffbc32', '#ef43cc'],
     concept: ['Konzept', '#7242ed', '#38dafa'],
@@ -132,8 +133,11 @@ export function createProjects(renderer, onDraw) {
     return lines;
   }
 
-  function drawTitle(title, {x, y, rx, ry}) {
-    let size = Math.round(Math.min(32, Math.max(14, ry * .215)));
+  function drawTitle({title, weight}, {x, y, rx, ry}, maxSize) {
+    // Scale from one shared viewport size so different weights stay distinct on phones.
+    const importance = weight / blobs[0].weight;
+    const minSize = Math.max(12, maxSize * .45);
+    let size = Math.round(THREE.MathUtils.lerp(minSize, maxSize, importance));
     const minWordSize = Math.max(11, Math.floor(size * .72));
     let lines;
     for (; size > 1; size--) {
@@ -147,6 +151,7 @@ export function createProjects(renderer, onDraw) {
       const offset = (index - (lines.length - 1) / 2) * size * 1.13;
       ink.fillText(line, Math.round(x), Math.round(y + offset));
     });
+    return {height: lines.length * size * 1.13, width: Math.max(...lines.map(line => ink.measureText(line).width)), size};
   }
 
   const gradient = (color, accent) => `linear-gradient(120deg, ${color}, ${accent})`;
@@ -162,21 +167,60 @@ export function createProjects(renderer, onDraw) {
 
   let selected = null;
   let pinned = false;
+  let closedAt = null;
+  // Removing the pinned panel can fire pointerenter on the blob underneath.
+  field.addEventListener('pointermove', event => {
+    if (!closedAt || event.pointerType !== 'mouse') return;
+    if (Math.hypot(event.clientX - closedAt.x, event.clientY - closedAt.y) < 4) return;
+    closedAt = null;
+    const under = blobs.find(blob => blob.button === event.target);
+    if (!pinned && under) show(under);
+  });
+  // Each opening owns its details until it has folded all the way back.
+  // This lets a second project open while the previous one is closing.
   function show(blob, pin = false) {
-    pinned = pin;
+    if (selected && selected !== blob) {
+      selected.card.inert = true;
+      selected.card.classList.remove('pinned');
+    }
     selected = blob;
-    card.hidden = !blob;
-    card.classList.toggle('pinned', pin);
+    pinned = pin;
     if (!blob) return;
+    if (blob.card) {
+      blob.card.inert = false;
+      blob.card.classList.toggle('pinned', pin);
+      return;
+    }
+    const card = blob.card = template.cloneNode(true);
+    card.hidden = false;
+    card.style.opacity = '0';
+    card.classList.toggle('pinned', pin);
+    card.addEventListener('wheel', event => event.stopPropagation());
+    card.querySelector('button').onclick = event => {
+      closedAt = event.detail ? {x:event.clientX, y:event.clientY} : null;
+      show(null);
+    };
+    projects.append(card);
     const [status, color, accent] = states[blob.state];
     card.style.setProperty('--wash', gradient(color, accent));
     const date = formatDate(blob.consolidation_date);
-    card.querySelector('small').textContent = date ? status + ' · ' + date : status;
-    card.scrollTop = 0;
+    card.querySelector('small').textContent = date ? status + ' \u00b7 ' + date : status;
+    card.querySelector('p').scrollTop = 0;
     card.querySelector('h2').textContent = blob.title;
     card.querySelector('p').textContent = blob.concept_description || blob.description;
+    const title = blob.titleMetrics;
+    blob.zoom = Math.min(1.6, 26 / title.size, (card.clientWidth - 86) / Math.max(1,title.width));
+    card.style.setProperty('--heading', Math.ceil(title.height * blob.zoom) + 'px');
+    const w = card.offsetWidth, h = card.offsetHeight;
+    const {x, y} = blob.home;
+    const left = THREE.MathUtils.clamp(x - w/2, 10, field.clientWidth - w - 10);
+    const top = THREE.MathUtils.clamp(y - h/2, 12, field.clientHeight - h - 16);
+    blob.panel = {left, top, w, h};
   }
-  card.querySelector('button').onclick = () => show(null);
+  function removeCard(blob) {
+    blob.card?.remove();
+    blob.card = blob.panel = null;
+  }
   document.addEventListener('keydown', event => { if (event.key === 'Escape') show(null); });
   field.onclick = event => { if (event.target === field) show(null); };
   new MutationObserver(() => { if (projects.inert) show(null); })
@@ -191,6 +235,8 @@ export function createProjects(renderer, onDraw) {
         accent: { value: new THREE.Color(accent) },
         flow: { value: new THREE.Vector2() },
         radii: { value: radii },
+        peek: { value: 0 },
+        closeMark: { value: new THREE.Vector4() },
         rounding: { value: smoothness / 10 },
       },
       transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
@@ -207,6 +253,8 @@ export function createProjects(renderer, onDraw) {
         uniform vec2 flow;
         uniform float radii[${edges}];
         uniform float rounding;
+        uniform float peek;
+        uniform vec4 closeMark;
         varying vec2 localPosition;
         void main() {
           // Periodic cubic interpolation keeps the tangent continuous at each control point.
@@ -241,6 +289,31 @@ export function createProjects(renderer, onDraw) {
           float coverage = 1.0 - smoothstep(-feather, .01, distanceToEdge);
           float opacity = coverage * (.97 - .47 * spread + .12 * ribbon);
           opacity += grain * (.19 + .27 * spread) * coverage;
+          if (peek > 0.0) {
+            // The same moving pigment curls around a lighter reading area.
+            vec2 q = localPosition * localPosition;
+            float edge = mix(sqrt(sqrt(dot(q, q))), length(localPosition), .36)
+              + .43 * (.91 - radius) + .022 * sin(5. * across + flow.y);
+            float mist = smoothstep(.45, .90, edge + .045 * sin(5. * along + flow.y));
+            // Keep the flowing wash under the type. Add grain to the color
+            // itself so the neighboring labels cannot bleed through the center.
+            float lift = (.32 + .12 * light) * (1. - mist);
+            vec3 wash = mix(pigment, vec3(1., .98, .93), lift);
+            pigment = mix(pigment, wash + grain * (.083 + .055 * spread), peek);
+            float cloud = 1. - smoothstep(.73, 1., edge + grain * .095);
+            cloud *= 1. - smoothstep(.91, 1., max(abs(localPosition.x), abs(localPosition.y)));
+            opacity = mix(opacity, cloud * (1. + grain * .24 * mist), peek);
+          }
+          if (closeMark.z > 0.) {
+            // Fold both diagonals into a single round-ended stroke in CSS pixels.
+            vec2 p = abs(localPosition * closeMark.zw - closeMark.xy);
+            float alongMark = min(6.7, (p.x + p.y) * .5);
+            float dist = length(p - vec2(alongMark));
+            float aa = max(.35, .5 * fwidth(dist));
+            float mark = 1. - smoothstep(2.35-aa, 2.35+aa, dist);
+            pigment *= 1. - .76 * mark;
+            opacity = mix(opacity, 1., mark);
+          }
           gl_FragColor = vec4(pigment, clamp(opacity, 0.0, 1.0));
           #include <colorspace_fragment>
         }
@@ -264,10 +337,12 @@ export function createProjects(renderer, onDraw) {
     }));
     const blob = {
       ...project, button, mesh, label, radii, motion,
-      seed: randomPhase(), rate: .73 + Math.random() * .54,
+      seed: randomPhase(), drift: randomPhase(), orbit: randomPhase(), open: 0,
+      rate: (.58 + Math.random() * .86) * (blobs.filter(b => b.state === project.state).length % 2 ? -1 : 1),
+      tempo: .31 + Math.random() * .53,
     };
     button.onpointerenter = event => {
-      if (!pinned && event.pointerType === 'mouse') show(blob);
+      if (!closedAt && !pinned && event.pointerType === 'mouse') show(blob);
     };
     button.onpointerleave = () => {
       if (!pinned && selected === blob && !button.matches(':focus-visible')) show(null);
@@ -289,18 +364,58 @@ export function createProjects(renderer, onDraw) {
   function draw(time) {
     animation = 0;
     if (document.hidden || !blobs.length) return;
-    if (time - lastTime >= (projects.inert ? 95 : 30)) {
+    const moving = blobs.some(blob => blob === selected ? blob.open < 1 : blob.card);
+    if (time - lastTime >= (projects.inert ? 95 : moving ? 0 : 30)) {
+      const dt = Math.min(50, time - lastTime);
       lastTime = time;
       const clock = time * .9 * (reduced.matches ? .00048 : .00072);
-      for (const {radii, seed, mesh, label, motion, rate} of blobs) {
+      for (const blob of blobs) {
+        const {radii, seed, mesh, label, motion, rate, home, panel} = blob;
         const wave = clock * rate;
-        const angle = seed + .85 * Math.sin(wave + seed) + .36 * Math.cos(.57 * wave - seed);
+        const direction = t => seed + .82 * Math.sin(t + blob.drift)
+          + .51 * Math.cos(blob.tempo * t + blob.orbit) + .28 * t;
+        const angle = direction(wave);
         mesh.material.uniforms.flow.value.set(Math.cos(angle), Math.sin(angle));
-        const delayed = wave - .45;
-        const follow = seed + .85 * Math.sin(delayed + seed) + .36 * Math.cos(.57 * delayed - seed);
-        const travel = Math.min(5, mesh.scale.y * .04);
-        label.position.set(mesh.position.x + travel * Math.cos(follow),
-          mesh.position.y + travel * Math.sin(follow), 0);
+        const follow = direction(wave - .45 * rate);
+        const travel = Math.min(5, home.ry * .04);
+        const active = selected === blob;
+        const duration = active ? 680 : 560;
+        const step = dt / (duration * (reduced.matches ? .78 : 1));
+        blob.open = THREE.MathUtils.clamp(blob.open + (active ? step : -step), 0, 1);
+        if (!active && !blob.open && blob.card) removeCard(blob);
+        const t = THREE.MathUtils.smoothstep(blob.open, 0, 1);
+        const mix = (a,b) => a + (b-a)*t;
+        mesh.renderOrder = active ? 5 : t ? 3 : 0;
+        label.renderOrder = mesh.renderOrder + 1;
+        mesh.material.uniforms.peek.value = t;
+        let x = home.x, y = home.y, rx = home.rx, ry = home.ry;
+        let tx = x + travel * Math.cos(follow), ty = y - travel * Math.sin(follow), scale = 1;
+        const mark = mesh.material.uniforms.closeMark.value;
+        mark.set(0,0,0,0);
+        if (panel && t) {
+          const {left,top,w,h} = panel;
+          x = mix(x, left + w/2);
+          y = mix(y, top + h/2);
+          rx = mix(rx, w * (camera.right < 520 ? .63 : .79));
+          ry = mix(ry, h * .77);
+          tx = mix(tx, left + w/2);
+          ty = mix(ty, top + 26 + blob.titleMetrics.height * blob.zoom / 2);
+          scale = mix(1, blob.zoom);
+          const reveal = THREE.MathUtils.smoothstep(blob.open, .38, .94);
+          // Align with the button center (23px radius plus the CSS insets).
+          if (active && pinned && reveal > 0) {
+            const zoom = mix(reduced.matches ? .9 : .48, 1);
+            mark.set((w/2-25)*zoom, (h/2-30)*zoom, rx, ry);
+          }
+          const style = blob.card.style;
+          style.transform = 'translate3d(' + (x-w/2) + 'px,' + (y-h/2) + 'px,0) scale(' + mix(reduced.matches ? .9 : .48, 1) + ')';
+          style.opacity = reveal;
+          style.clipPath = 'ellipse(80% ' + (110 * reveal) + '% at 50% 0%)';
+        }
+        mesh.position.set(x, camera.top-y, 0);
+        mesh.scale.set(rx, ry, 1);
+        label.position.set(tx, camera.top-ty, 0);
+        label.scale.set(home.rx*.7*scale,home.ry*.48*scale,1);
         for (let i = 0; i < edges; i++) {
           const phase = i * Math.PI * 2 / edges;
           const base = .91 + .085 * Math.sin(2 * phase + seed) + .07 * Math.cos(3 * phase - seed);
@@ -324,6 +439,7 @@ export function createProjects(renderer, onDraw) {
   function resize() {
     const {width, height} = field.getBoundingClientRect();
     if (!width || !height || !blobs.length) return;
+    if (selected) show(null);
     const pixels = renderer.getDrawingBufferSize(new THREE.Vector2());
     target.setSize(pixels.x, pixels.y);
     // Reallocate GPU storage when the label atlas changes dimensions.
@@ -347,8 +463,9 @@ export function createProjects(renderer, onDraw) {
       box.x += inset;
       box.y += inset;
     }
+    const maxSize = THREE.MathUtils.clamp((layout[0]?.ry ?? 0) * .27, 21, 40);
     layout.forEach((box, i) => {
-      const {mesh, button, title, label} = blobs[i];
+      const {mesh, button, label} = blobs[i];
       const halfWidth = box.rx * .7;
       const halfHeight = box.ry * .48;
       label.scale.set(halfWidth, halfHeight, 1);
@@ -365,7 +482,10 @@ export function createProjects(renderer, onDraw) {
         left: box.x + 'px', top: box.y + 'px',
         width: 2 * box.rx + 'px', height: 2 * box.ry + 'px',
       });
-      drawTitle(title, box);
+      blobs[i].home = box;
+      removeCard(blobs[i]);
+      blobs[i].open = 0;
+      blobs[i].titleMetrics = drawTitle(blobs[i], box, maxSize);
     });
     labelMap.needsUpdate = true;
     lastTime = -Infinity;

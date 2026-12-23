@@ -56,8 +56,6 @@ button { cursor:pointer; color:inherit }
 }
 .card h2 { font:550 1.85rem/1.05 Fraunces,Georgia,serif; margin:.42em 0 }
 .card p { white-space:pre-line; font:400 .93rem/1.55 system-ui,sans-serif; margin:0; color:#51433f }
-.close { float:right; border:none; background:#3924190c; border-radius:50%; width:36px; height:36px; font-size:1.2rem }
-.close:hover { background:#39241918 }
 @media(max-width:700px) {
   .card { bottom:12%; width:min(310px,94vw) }
   .frame { object-fit:cover; object-position:center }
@@ -68,3 +66,24 @@ button { cursor:pointer; color:inherit }
 .three-page > .glasses-render { z-index:1; object-fit:fill }
 .three-page .legend,.three-page .card,.three-page .crosshair,.three-page .error { z-index:2 }
 .three-page #projects[inert] :is(.legend,.card,.crosshair,.error) { visibility:hidden }
+
+#projects:not([inert]), #projects:not([inert]) * {
+  cursor:url("./eye.svg") 19 14, auto;
+}
+.three-page .card {
+  inset:0 auto auto 0; width:min(366px, 82vw); max-height:84dvh;
+  background:none; box-shadow:none; border-radius:0; padding:calc(26px + var(--heading) + 10px) 25px 28px;
+  overscroll-behavior:contain; scrollbar-width:thin; text-align:center;
+}
+.card h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); margin:0 }
+.card small { justify-content:center; color:#51433f; margin-bottom:15px }
+.card p { max-height:calc(84dvh - var(--heading) - 106px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; font:400 16px/1.45 Fraunces,Georgia,serif; text-align:left; hyphens:auto; color:#322735 }
+/* The cloud shader draws the mark. Keep a larger accessible hit area. */
+.card .close {
+  position:absolute; top:7px; right:2px; width:46px; height:46px;
+  padding:0; border:0; background:transparent; color:transparent;
+  appearance:none; -webkit-tap-highlight-color:transparent;
+}
+.card .close:focus-visible { outline:2px dashed #45374d; outline-offset:-4px }
+.three-page #projects:has(.card:not([hidden])) .legend { opacity:0; pointer-events:none }
+.legend { transition:opacity .25s }
