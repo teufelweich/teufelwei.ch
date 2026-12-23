@@ -165,6 +165,7 @@ export function createProjects(renderer, onDraw) {
     return monthYear.format(date);
   }
 
+  let safeTop = 0, safeBottom = 0, safeSide = 0;
   let selected = null;
   let pinned = false;
   let closedAt = null;
@@ -213,8 +214,8 @@ export function createProjects(renderer, onDraw) {
     card.style.setProperty('--heading', Math.ceil(title.height * blob.zoom) + 'px');
     const w = card.offsetWidth, h = card.offsetHeight;
     const {x, y} = blob.home;
-    const left = THREE.MathUtils.clamp(x - w/2, 10, field.clientWidth - w - 10);
-    const top = THREE.MathUtils.clamp(y - h/2, 12, field.clientHeight - h - 16);
+    const left = THREE.MathUtils.clamp(x - w/2, safeSide + 10, field.clientWidth - w - safeSide - 10);
+    const top = THREE.MathUtils.clamp(y - h/2, safeTop + 12, field.clientHeight - h - safeBottom - 16);
     blob.panel = {left, top, w, h};
   }
   function removeCard(blob) {
@@ -439,6 +440,8 @@ export function createProjects(renderer, onDraw) {
   function resize() {
     const {width, height} = field.getBoundingClientRect();
     if (!width || !height || !blobs.length) return;
+    const pinnedBlob = pinned ? selected : null;
+    const scroll = pinnedBlob?.card.querySelector('p').scrollTop;
     if (selected) show(null);
     const pixels = renderer.getDrawingBufferSize(new THREE.Vector2());
     target.setSize(pixels.x, pixels.y);
@@ -456,12 +459,17 @@ export function createProjects(renderer, onDraw) {
     camera.top = height;
     camera.updateProjectionMatrix();
     const legend = projects.querySelector('.legend');
-    const available = Math.max(1, height - legend.offsetHeight - height * .03);
+    // Keep the full canvas. Only the interactive layout needs safe margins.
+    const style = getComputedStyle(projects);
+    safeTop = parseFloat(style.getPropertyValue('--safe-top')) || 0;
+    safeBottom = parseFloat(style.getPropertyValue('--safe-bottom')) || 0;
+    safeSide = (width - legend.getBoundingClientRect().width) / 2 - width * .02;
+    const available = Math.max(1, legend.offsetTop - safeTop);
     const inset = Math.min(width, available) * .026;
-    const layout = pack(width - 2 * inset, available - 2 * inset);
+    const layout = pack(width - 2 * (safeSide + inset), available - 2 * inset);
     for (const box of layout) {
-      box.x += inset;
-      box.y += inset;
+      box.x += safeSide + inset;
+      box.y += safeTop + inset;
     }
     const maxSize = THREE.MathUtils.clamp((layout[0]?.ry ?? 0) * .27, 21, 40);
     layout.forEach((box, i) => {
@@ -487,6 +495,11 @@ export function createProjects(renderer, onDraw) {
       blobs[i].open = 0;
       blobs[i].titleMetrics = drawTitle(blobs[i], box, maxSize);
     });
+    if (pinnedBlob) {
+      show(pinnedBlob, true);
+      pinnedBlob.open = 1;
+      pinnedBlob.card.querySelector('p').scrollTop = scroll;
+    }
     labelMap.needsUpdate = true;
     lastTime = -Infinity;
     wake();

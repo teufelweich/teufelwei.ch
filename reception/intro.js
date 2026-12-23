@@ -1,3 +1,17 @@
+// Safari can resize its visible area separately from the layout viewport.
+// Leave pinch zoom to the browser. The existing ResizeObserver resizes WebGL.
+const viewportElement = document.querySelector('.viewport');
+function fitViewport() {
+  const view = window.visualViewport;
+  if (view && Math.abs(view.scale - 1) > .01) return;
+  const height = view?.height || innerHeight;
+  if (height > 0) viewportElement.style.setProperty('--visible-height', Math.round(height) + 'px');
+}
+window.visualViewport?.addEventListener('resize', fitViewport);
+addEventListener('resize', fitViewport);
+addEventListener('pageshow', fitViewport);
+fitViewport();
+
 const intro = document.querySelector('.intro');
 const projects = document.querySelector('#projects');
 const frame = document.querySelector('.frame');

@@ -17,7 +17,16 @@
 * { box-sizing:border-box }
 body { margin:0 }
 main { height:370vh }
-.viewport { position:sticky; top:0; height:100vh; height:100dvh; overflow:hidden }
+/* The document provides scroll distance. The drawing surface stays on screen. */
+.viewport {
+  position:fixed; inset:0 0 auto; height:100vh; height:100dvh;
+  height:var(--visible-height, 100dvh); overflow:hidden;
+}
+#projects {
+  --safe-top:env(safe-area-inset-top, 0px);
+  --safe-bottom:env(safe-area-inset-bottom, 0px);
+  --safe-side:max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+}
 .legend,button,small { font:500 .75rem/1.4 system-ui,sans-serif }
 button { cursor:pointer; color:inherit }
 .intro,#projects,.map,.frame { position:absolute; inset:0; width:100%; height:100% }
@@ -38,9 +47,9 @@ button { cursor:pointer; color:inherit }
 .blob { position:absolute; translate:-50% -50%; border:none; border-radius:50%; padding:0; background:transparent }
 .blob:focus-visible { outline:2px dashed #322b24; outline-offset:3px }
 .legend {
-  position:absolute; bottom:max(3%,env(safe-area-inset-bottom)); left:50%; translate:-50% 0;
+  position:absolute; bottom:max(3%,var(--safe-bottom)); left:50%; translate:-50% 0;
   display:flex; justify-content:center; gap:clamp(10px,3vw,44px); flex-wrap:wrap;
-  width:96%; list-style:none; margin:0; padding:.7em 0; color:#51433f;
+  width:calc(96% - 2 * var(--safe-side)); list-style:none; margin:0; padding:.7em 0; color:#51433f;
   font:500 clamp(11px,1.15vw,15px)/1.4 Fraunces,Georgia,serif;
 }
 .legend li,.card small { display:flex; align-items:center; gap:.52em }
@@ -71,13 +80,14 @@ button { cursor:pointer; color:inherit }
   cursor:url("./eye.svg") 19 14, auto;
 }
 .three-page .card {
-  inset:0 auto auto 0; width:min(366px, 82vw); max-height:84dvh;
+  inset:0 auto auto 0; --room:calc(var(--visible-height, 100dvh) - var(--safe-top) - var(--safe-bottom) - 30px);
+  width:min(366px, 82vw); max-height:min(84dvh, var(--room));
   background:none; box-shadow:none; border-radius:0; padding:calc(26px + var(--heading) + 10px) 25px 28px;
   overscroll-behavior:contain; scrollbar-width:thin; text-align:center;
 }
 .card h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); margin:0 }
 .card small { justify-content:center; color:#51433f; margin-bottom:15px }
-.card p { max-height:calc(84dvh - var(--heading) - 106px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; font:400 16px/1.45 Fraunces,Georgia,serif; text-align:left; hyphens:auto; color:#322735 }
+.card p { max-height:calc(min(84dvh, var(--room)) - var(--heading) - 106px); overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; font:400 16px/1.45 Fraunces,Georgia,serif; text-align:left; hyphens:auto; color:#322735 }
 /* The cloud shader draws the mark. Keep a larger accessible hit area. */
 .card .close {
   position:absolute; top:7px; right:2px; width:46px; height:46px;
